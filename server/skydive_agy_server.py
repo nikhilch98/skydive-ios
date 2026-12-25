@@ -183,6 +183,7 @@ class LiveSessionHandler:
                 )
                 return
             turn_id = str(msg.get("turn_id") or uuid.uuid4().hex[:12])
+            print(f"[turn {turn_id}] start (outside={outside}, size={width}x{height}, goal_chars={len(goal)})", flush=True)
             self.turn = LiveTurnState(turn_id=turn_id, goal=goal)
             await self.ws.send_json({"type": "computer.label.updated", "title": "Thinking…"})
             self._plan_task = asyncio.create_task(
@@ -266,6 +267,17 @@ class LiveSessionHandler:
 
         if self.turn is not turn:
             return
+
+        step_desc = (
+            decision.sanitized_step.summary(turn.steps_executed + 1)
+            if decision.sanitized_step
+            else f"{turn.steps_executed + 1}. {decision.action}"
+        )
+        print(
+            f"[turn {turn.turn_id}] {step_desc} "
+            f"(planner={decision.planner_ms}ms, judge={decision.judge_ms}ms, confirm={decision.requires_confirmation})",
+            flush=True,
+        )
 
         if decision.note_text is not None:
             self.turn = None

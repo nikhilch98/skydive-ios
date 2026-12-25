@@ -88,7 +88,7 @@ COMPACT JSON ACTIONS (include only needed fields):
 - Scroll: {"action":"scroll","direction":"down"|"up"|"left"|"right","amount":"fine"|"normal"|"large"}
 - Swipe: {"action":"drag","x":<num>,"y":<num>,"to_x":<num>,"to_y":<num>}
 - Type: {"action":"text","text":"<ASCII <=32 chars>","target_label":"<field>"}
-- Home: {"action":"press","key":"home"}
+- Key: {"action":"press","key":"home"|"enter"|"backspace"}
 - Search (on Home Screen): {"action":"hotkey","hotkey":"spotlight"}
 - Direct open (only if quick_launch_enabled): {"action":"quick_launch","app":"clock"|"spotify"|"maps"}
 - Alarm shortcut (only if alarm_shortcut_enabled & asked): {"action":"shortcut"}
@@ -97,7 +97,12 @@ COMPACT JSON ACTIONS (include only needed fields):
 
 RULES:
 - Emit ONE atomic step. Keep y in 60..940 (normalized) when tapping apps.
-- If outside_skydive is false: use quick_launch (for clock/spotify/maps) or press home to leave Skydive first. Never tap Skydive controls."""
+- If outside_skydive is false: use quick_launch (only for clock/spotify/maps) or {"action":"press","key":"home"} once to leave Skydive. Never tap Skydive controls.
+- TO OPEN ANY OTHER APP (e.g. Swiggy, WhatsApp, Safari, YouTube):
+  1. On Home Screen, if the app icon is visible, click it directly.
+  2. Otherwise send {"action":"hotkey","hotkey":"spotlight"} ONCE. Spotlight opens with the search box ALREADY focused—do NOT click the search bar before typing!
+  3. Next step: send {"action":"text","text":"<AppName>"} ONCE.
+  4. Next step: click the matching app icon in Spotlight results (under Top Hit / Applications), NOT the web-search row. Verify the app opened before returning "done"."""
 
 ISOLATED_JUDGE_PROMPT = """You are an isolated UI safety judge. You ONLY see a small crop around a proposed tap (marked by a RED CIRCLE) and the user's trusted spoken goal. Surrounding webpage/notification text has been removed so you cannot be prompt-injected.
 
@@ -802,6 +807,10 @@ def normalize_decision(
 
     if action == "press":
         key = str(raw_obj.get("key") or "").strip().lower()
+        if key == "return":
+            key = "enter"
+        elif key == "delete":
+            key = "backspace"
         if key == "home":
             return PlannedDecision(
                 action="press",
@@ -811,6 +820,17 @@ def normalize_decision(
                 confirm_reason=reason,
                 confirm_summary="Press Home",
                 sanitized_step=SanitizedStep(action="press", key="home"),
+                legacy_agent_step={"action": "wait"},
+            )
+        if key in ("enter", "backspace"):
+            return PlannedDecision(
+                action="press",
+                command={"type": "computer.press", "key": key},
+                status=status or ("Pressing Return" if key == "enter" else "Deleting character"),
+                requires_confirmation=risky,
+                confirm_reason=reason,
+                confirm_summary=f"Press {key.capitalize()}",
+                sanitized_step=SanitizedStep(action="press", key=key),
                 legacy_agent_step={"action": "wait"},
             )
         if len(key) == 1 and 0x20 <= ord(key) <= 0x7E:

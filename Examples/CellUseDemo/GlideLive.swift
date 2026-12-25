@@ -534,7 +534,27 @@ import UserNotifications
         return rendered.jpegData(compressionQuality: 0.62)?.base64EncodedString()
     }
 
-    private func snapshotCurrentFramePayload() async -> (b64: String, width: Int, height: Int, outside: Bool)? {
+    private func snapshotCurrentFramePayload(
+        newerThan cutoff: Date? = nil,
+        requireOutside: Bool = false
+    ) async -> (b64: String, width: Int, height: Int, outside: Bool)? {
+        if let cutoff {
+            let deadline = ContinuousClock.now.advanced(by: .milliseconds(requireOutside ? 1800 : 1400))
+            while ContinuousClock.now < deadline && streaming {
+                let outsideReady = !requireOutside || leftApp
+                if outsideReady,
+                   let frame = frameModel?.latestFrame,
+                   frame.metadata.orientation == .portrait,
+                   frame.metadata.receivedAt > cutoff {
+                    if frame.metadata.receivedAt > frameTime {
+                        frameTime = frame.metadata.receivedAt
+                        frameGate.signal()
+                    }
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(45), clock: .continuous)
+            }
+        }
         guard let frame = frameModel?.latestFrame,
               frame.metadata.orientation == .portrait else { return nil }
         let targetW = cursor.width
@@ -756,7 +776,7 @@ import UserNotifications
 
     private func valid(_ f: RemoteDisplayFrame) -> Bool {
         f.metadata.orientation == .portrait && f.image.width == Int(originalSize.width) &&
-            f.image.height == Int(originalSize.height) && (0...1.5).contains(-f.metadata.receivedAt.timeIntervalSinceNow)
+            f.image.height == Int(originalSize.height) && (0...2.5).contains(-f.metadata.receivedAt.timeIntervalSinceNow)
     }
 
     private func receive(_ bytes: Data, _ model: ProbeModel, arrival: Double) async throws {
@@ -810,6 +830,8 @@ import UserNotifications
 
         let updates = (event["updates"] as? [[String: Any]] ?? []).filter { $0["op"] as? String == "ready" }
         var actionCommandIDs = [String]()
+        var snapshotCutoff: Date?
+        var leftSkydiveInBatch = false
         var batchReply: SessionNote?
 
         func flushReply() {
@@ -969,24 +991,45 @@ import UserNotifications
                         receipt["status"] = "failed"
                     }
                     navigated = true
+                    leftSkydiveInBatch = true
                     lastAction = Date()
+                    snapshotCutoff = lastAction.addingTimeInterval(0.32)
                     shareAfter = lastAction.addingTimeInterval(0.20)
                     frameTime = .distantPast
                 } else if GlideCursor.requestsHome(body) {
                     cmdIssue = checking ? .safetyCheck : .inputUnavailable
                     guard !checking, let device, model.session?.id == device.id, model.inputReady,
                           frameTime > lastAction,
-                          Date().timeIntervalSince(frameTime) < 2.0, model.latestFrame.map(valid) == true
+                          Date().timeIntervalSince(frameTime) < 2.5, model.latestFrame.map(valid) == true
                     else { throw GlideError("Home unavailable.") }
                     cmdIssue = .deliveryFailed
+                    let startedInsideSkydive = !leftApp
                     try await device.command(.buttonTap(.home))
                     try Task.checkCancellation()
                     inputs += 1
                     lastAction = Date()
                     navigated = true
+                    if startedInsideSkydive { leftSkydiveInBatch = true }
+                    snapshotCutoff = lastAction.addingTimeInterval(startedInsideSkydive ? 0.35 : 0.25)
                     shareAfter = lastAction.addingTimeInterval(0.20)
                     frameTime = .distantPast
                     cursor = GlideCursor(width: cursor.width, height: cursor.height)
+                } else if kind == "computer.press",
+                          let rawKey = (body["key"] as? String)?.lowercased(),
+                          ["enter", "return", "backspace", "delete"].contains(rawKey) {
+                    cmdIssue = checking ? .safetyCheck : .inputUnavailable
+                    guard !checking, leftApp, model.backgrounded, let device,
+                          model.session?.id == device.id, model.inputReady,
+                          model.latestFrame.map(valid) == true else {
+                        throw GlideError("Keyboard input unavailable.")
+                    }
+                    cmdIssue = .deliveryFailed
+                    let devKey: DeviceKey = (rawKey == "enter" || rawKey == "return") ? .return : .delete
+                    try await device.command(.keyTap(devKey, modifiers: []))
+                    try Task.checkCancellation()
+                    inputs += 1
+                    lastAction = Date()
+                    snapshotCutoff = lastAction.addingTimeInterval(0.28)
                 } else if let action = try cursor.decode(body) {
                     // Independent on-device deterministic safety gate before HID delivery!
                     if case let .tap(nx, ny) = action, let cg = model.latestFrame?.image {
@@ -1064,6 +1107,14 @@ import UserNotifications
                     try Task.checkCancellation()
                     inputs += 1
                     lastAction = Date()
+                    // Always require a fresh screenshot captured AFTER typing/tapping/swiping finishes!
+                    let settlePad: TimeInterval = switch action {
+                    case .typeText: 0.25
+                    case .tap: 0.25
+                    case .swipe: (kind == "computer.hotkey") ? 0.42 : 0.32
+                    default: 0.25
+                    }
+                    snapshotCutoff = lastAction.addingTimeInterval(settlePad)
                 }
 
                 try Task.checkCancellation()
@@ -1081,14 +1132,25 @@ import UserNotifications
                     if note == nil {
                         display(SessionNote(.progress, verticalScroll ? "Scrolling…" : "Checking screen…"))
                     }
-                    feedback.began(at: lastAction, vertical: verticalScroll, tap: tapped, target: tapPoint)
                     if navigated { cursor = GlideCursor(width: cursor.width, height: cursor.height) }
-                    let timeout = ContinuousClock.now.advanced(by: .milliseconds(2600))
-                    try await frameGate.wait(until: timeout) {
-                        feedback.pending != nil && streaming
-                    }
-                    if feedback.pending != nil && streaming {
-                        diagnostics.navigationTimeout()
+                    // At ~1.4 FPS PNG capture on Pro Max screens, waiting for two full frame intervals
+                    // in NavigationFeedback burned 2.6s per tap. Wait concisely for the first post-settle frame.
+                    let waitTarget = snapshotCutoff ?? lastAction.addingTimeInterval(tapped ? 0.25 : 0.35)
+                    let timeout = ContinuousClock.now.advanced(by: .milliseconds(1500))
+                    while ContinuousClock.now < timeout && streaming {
+                        if let latest = model.latestFrame,
+                           latest.metadata.orientation == .portrait,
+                           latest.metadata.receivedAt >= waitTarget,
+                           (!leftSkydiveInBatch || leftApp) {
+                            frameTime = latest.metadata.receivedAt
+                            if tapped {
+                                diagnostics.tapFrame(delay: latest.metadata.receivedAt.timeIntervalSince(lastAction))
+                            } else {
+                                diagnostics.navigationFrame(delay: latest.metadata.receivedAt.timeIntervalSince(lastAction))
+                            }
+                            break
+                        }
+                        try? await Task.sleep(for: .milliseconds(40), clock: .continuous)
                     }
                 }
             } catch {
@@ -1116,7 +1178,10 @@ import UserNotifications
         if let lastCmdID = actionCommandIDs.last, streaming, turnBusy {
             let replyID = UUID().uuidString
             let sent = ProcessInfo.processInfo.systemUptime
-            if let snap = await snapshotCurrentFramePayload() {
+            if let snap = await snapshotCurrentFramePayload(
+                newerThan: snapshotCutoff,
+                requireOutside: leftSkydiveInBatch
+            ) {
                 try await sendJSON([
                     "type": "computer.command.acknowledged",
                     "event_id": replyID,
@@ -1128,22 +1193,6 @@ import UserNotifications
                     "image": snap.b64,
                 ])
                 diagnostics.sentReply(id: replyID, at: sent)
-            } else {
-                // Wait briefly for scene switch frame (e.g. right after Home or QuickLaunch)
-                try? await Task.sleep(for: .milliseconds(180))
-                if let snap = await snapshotCurrentFramePayload() {
-                    try await sendJSON([
-                        "type": "computer.command.acknowledged",
-                        "event_id": replyID,
-                        "command_id": lastCmdID,
-                        "outside": snap.outside,
-                        "width": snap.width,
-                        "height": snap.height,
-                        "mime_type": "image/jpeg",
-                        "image": snap.b64,
-                    ])
-                    diagnostics.sentReply(id: replyID, at: sent)
-                }
             }
         }
     }
