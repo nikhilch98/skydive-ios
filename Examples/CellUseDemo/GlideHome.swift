@@ -478,7 +478,8 @@ private struct SkydiveSettings: View {
     @AppStorage("skydive.shareConsent.v3") private var consent = false
     @AppStorage("launch.disabled") private var launchDisabled = false
     @AppStorage("launch.alarmRoutine") private var alarmRoutine = false
-    @AppStorage("speech.pushToTalk") private var pushToTalk = false
+    @AppStorage("speech.pushToTalk") private var pushToTalk = true
+    @AppStorage("safety.judgeMode") private var judgeMode = "smart"
     @AppStorage("replies.speakAloud") private var speakAloud = true
     @AppStorage("vpn.disconnectOnStop") private var disconnectVPNOnStop = true
     @State private var checkingPhone = false
@@ -556,12 +557,17 @@ private struct SkydiveSettings: View {
 
                 Section {
                     Toggle("Push-to-talk only", isOn: $pushToTalk)
+                    Picker("Isolated safety judge", selection: $judgeMode) {
+                        Text("Smart · Low latency").tag("smart")
+                        Text("Strict · Every tap").tag("strict")
+                        Text("Local OCR & icon gate only").tag("off")
+                    }
                     Toggle("Speak replies aloud", isOn: $speakAloud)
                     Toggle("Disconnect local VPN on stop", isOn: $disconnectVPNOnStop)
                 } header: {
                     Text("Voice & Security Hardening")
                 } footer: {
-                    Text("Push-to-talk blocks ambient speech or media playback from triggering commands. Disconnecting the local VPN when a session stops restores your primary VPN automatically.")
+                    Text("Push-to-talk (on by default) blocks ambient speech or media from triggering commands. Smart judge inspects a 240×140 target crop on unlabeled icons and composer/toolbar buttons with zero extra delay on normal scrolling and labeled navigation.")
                 }
 
                 Section {

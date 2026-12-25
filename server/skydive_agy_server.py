@@ -119,6 +119,7 @@ class LiveSessionHandler:
         self.model = default_model
         self.allow_quick_launch = True
         self.allow_alarm_shortcut = False
+        self.judge_mode = "smart"
         self.turn: LiveTurnState | None = None
         self._plan_task: asyncio.Task[None] | None = None
 
@@ -152,12 +153,14 @@ class LiveSessionHandler:
                     return
             self.allow_quick_launch = bool(msg.get("quick_launch", True))
             self.allow_alarm_shortcut = bool(msg.get("alarm_shortcut", False))
+            raw_judge = str(msg.get("judge_mode") or "smart").strip().lower()
+            self.judge_mode = raw_judge if raw_judge in ("smart", "strict", "off") else "smart"
             try:
-                await self.planner.ensure_client()
+                await self.planner.warm_pool(self.model)
             except BridgeError as exc:
                 await self.ws.send_json({"type": "error", "error": {"code": "authentication_error", "message": str(exc)}})
                 return
-            await self.ws.send_json({"type": "session.ready", "model": self.model})
+            await self.ws.send_json({"type": "session.ready", "model": self.model, "judge_mode": self.judge_mode})
             return
 
         if mtype in ("turn.cancel", "session.pause"):
@@ -250,6 +253,7 @@ class LiveSessionHandler:
                 model=self.model,
                 allow_quick_launch=self.allow_quick_launch,
                 allow_alarm_shortcut=self.allow_alarm_shortcut,
+                judge_mode=self.judge_mode,
             )
         except asyncio.CancelledError:
             return
@@ -430,6 +434,7 @@ class SkydiveBridgeServer:
         raw_hist = body.get("history") if isinstance(body.get("history"), list) else []
         history = [s for item in raw_hist if (s := SanitizedStep.from_wire(item)) is not None]
         model = str(body.get("model") or self.default_model)
+        judge_mode = str(body.get("judge_mode") or "smart")
 
         try:
             decision = await self.planner.plan_step(
@@ -443,6 +448,7 @@ class SkydiveBridgeServer:
                 model=model,
                 allow_quick_launch=False,
                 allow_alarm_shortcut=False,
+                judge_mode=judge_mode,
             )
         except (BridgeError, ValueError) as exc:
             await send_json_response(writer, HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(exc)})

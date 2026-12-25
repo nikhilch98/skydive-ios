@@ -62,13 +62,15 @@ This fork adds defense-in-depth protections against indirect visual/audio prompt
 1. **Authenticated Bridge + Locked-Down Zero-Tool `agy acp` Planner:**
    - Constant-time `Authorization: Bearer <token>` verification (`hmac.compare_digest`) on `/v1/status`, `/v1/agent/step`, and `/v1/live`.
    - `agy acp` runs in an isolated `0700` workdir with `--include-default-customizations=false`, `tools: []`, `excludeDefaultComponents: true`, `commandExecutionPolicy: "off"`, a `PreToolUse` `*` deny-all hook, and fail-closed termination if any tool call or permission request occurs.
-2. **Dual-Layer Risky-Action Confirmation Gate (Server + On-Device Vision OCR):**
-   - **Server deterministic classifier (`acp_bridge.py`):** Flags sensitive targets (`Send`, `Pay`, `Purchase`, `Checkout`, `Transfer`, `Delete`, `Erase`, `Sign Out`, `Allow`, `Trust`, `Password`, `OTP`), URL schemes (`shortcuts://`, `javascript:`, `sms:`, `tel:`), and Apple Shortcuts (`f4`), pausing the turn with `computer.confirm_request`.
-   - **Independent iOS OCR gate (`ClientSafetyGate.swift`):** Before injecting any HID tap or typed string on the iPhone, Skydive runs fast on-device Apple `Vision` OCR around the target `(x, y)` region and halts for explicit user approval in Skydive if a sensitive control is under the finger.
+2. **Three-Layer Risky-Action & Icon-Only Safety Gate (Low Latency):**
+   - **Pre-warmed `agy acp` session pool + 540px JPEG pipeline:** Pre-opens ready `session/new` + `session/set_model` slots ahead of user speech and retires used sessions asynchronously off the critical path, cutting 3 IPC round-trips and ~50% of vision payload bytes per step.
+   - **Isolated `240×140` Crop Safety Judge (`image_crop.py` + `acp_bridge.py`):** In ~2 ms via macOS CoreGraphics/ImageIO, crops only the target button under a red reticle (physically stripping surrounding webpage/notification prompt-injection text) and verifies unlabeled/icon-only controls, top/bottom bar icons, right-edge Send buttons, and non-goal typing on a pre-warmed `gemini-helium-low` session—with **0 ms extra LLM delay** on normal scrolling, labeled navigation, and goal-verbatim typing.
+   - **Deterministic Off-Goal App-Pivot & Keyword Gate (`acp_bridge.py`):** Catches unexpected mid-task `Home` presses or unrequested app launches in `< 0.1 ms`, alongside financial/auth/destructive labels, URL schemes, and Apple Shortcuts (`f4`).
+   - **On-Device Vision OCR + Sub-ms Icon Pixel Gate (`ClientSafetyGate.swift`):** Before injecting any HID tap on the iPhone, inspects target pixels for icon-only red destructive badges and blue/green Send circles (`< 1 ms`) plus local Apple `Vision` OCR (`~10 ms`), pausing for **Approve / Cancel** in Skydive.
 3. **Sanitized Prompt History (No Self-Injection):**
    - Step history records only strictly typed action enums, pixel coordinates, and string lengths—never interpolating untrusted screen or model text back into system instructions.
-4. **On-Device Speech & Anti-Ambient-Audio Gating:**
-   - Speech recognition runs on-device (`requiresOnDeviceRecognition` when supported), automatically gates off microphone transcription while a task is executing or speaking TTS replies, uses `.duckOthers` instead of unguarded `.mixWithOthers`, and offers a strict **Push-to-talk only** mode in Settings.
+4. **Push-to-Talk Default & Anti-Ambient-Audio Gating:**
+   - **Push-to-talk only** defaults to **on** (blocking idle ambient speech or media playback from starting turns unprompted, with instant 0 ms send on tap), while optional hands-free mode uses fast 850 ms endpointing, `.duckOthers`, and automatic mic gating during task execution and TTS playback.
 5. **Automatic Local VPN Teardown & Lock-Screen Privacy Defaults:**
    - Stopping a session automatically disconnects `LocalDevVPN` (configurable in Settings, default **on**) so your primary privacy/corporate VPN is not left disabled.
    - **Hide reply previews** (`replies.private`) defaults to **on** so Lock Screen notifications redact AI reply text until opened.

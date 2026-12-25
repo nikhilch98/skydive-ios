@@ -73,9 +73,10 @@ import UserNotifications
 
     private var localConfirmContinuation: CheckedContinuation<Bool, Never>?
     private var sentVideoFrames = 0
+    private var currentGoal = ""
 
     var pushToTalkMode: Bool {
-        UserDefaults.standard.bool(forKey: "speech.pushToTalk")
+        SpeechPreferences.pushToTalkEnabled
     }
 
     static var disconnectVPNOnStop: Bool {
@@ -389,7 +390,7 @@ import UserNotifications
         frameGate.signal()
         frameTime = .distantPast
         cursor = GlideCursor(width: cursor.width, height: cursor.height)
-        if armed { shareAfter = Date().addingTimeInterval(0.25) }
+        if armed { shareAfter = Date().addingTimeInterval(0.15) }
     }
 
     func stop(_ reason: String = "Session ended.", _ end: GlideReport.End = .stopped) {
@@ -461,9 +462,10 @@ import UserNotifications
         failedLaunches.removeAll()
         leftApp = false; checking = false; inputs = 0; receipts.removeAll()
         sentVideoFrames = 0
-        turnBusy = false; pendingConfirmation = nil; liveTranscript = ""
+        turnBusy = false; pendingConfirmation = nil; liveTranscript = ""; currentGoal = ""
         originalSize = CGSize(width: frame.image.width, height: frame.image.height)
-        cursor = GlideCursor(width: 720, height: 2 * Int((360 * originalSize.height / originalSize.width).rounded()))
+        // 540px width (~1.5x logical Retina) cuts JPEG size & vision prefill latency ~2x while keeping crisp UI text.
+        cursor = GlideCursor(width: 540, height: 2 * Int((270 * originalSize.height / originalSize.width).rounded()))
         let id = generation
         feedback = NavigationFeedback()
         diagnostics.start(at: origin, tappedAt: tappedAt)
@@ -529,7 +531,7 @@ import UserNotifications
         let rendered = UIGraphicsImageRenderer(size: size, format: format).image { _ in
             UIImage(cgImage: cgImage).draw(in: CGRect(origin: .zero, size: size))
         }
-        return rendered.jpegData(compressionQuality: 0.72)?.base64EncodedString()
+        return rendered.jpegData(compressionQuality: 0.62)?.base64EncodedString()
     }
 
     private func snapshotCurrentFramePayload() async -> (b64: String, width: Int, height: Int, outside: Bool)? {
@@ -553,6 +555,7 @@ import UserNotifications
             return
         }
         turnBusy = true
+        currentGoal = goal
         refreshSpeechGate()
         message = "“\(goal)”"
         do {
@@ -587,6 +590,7 @@ import UserNotifications
             "model": chosenModel,
             "quick_launch": linksEnabled,
             "alarm_shortcut": alarmEnabled,
+            "judge_mode": SpeechPreferences.judgeMode,
         ])
 
         let readyMsg = try await ws.receive()
@@ -619,7 +623,7 @@ import UserNotifications
             while !Task.isCancelled {
                 signal.yield(())
                 let fast = self.map { $0.feedback.pending != nil || Date() <= $0.shareAfter } ?? false
-                do { try await Task.sleep(for: fast ? .milliseconds(50) : .milliseconds(150), clock: .continuous) } catch { return }
+                do { try await Task.sleep(for: fast ? .milliseconds(30) : .milliseconds(120), clock: .continuous) } catch { return }
             }
         }
 
@@ -966,7 +970,7 @@ import UserNotifications
                     }
                     navigated = true
                     lastAction = Date()
-                    shareAfter = lastAction.addingTimeInterval(0.35)
+                    shareAfter = lastAction.addingTimeInterval(0.20)
                     frameTime = .distantPast
                 } else if GlideCursor.requestsHome(body) {
                     cmdIssue = checking ? .safetyCheck : .inputUnavailable
@@ -980,14 +984,19 @@ import UserNotifications
                     inputs += 1
                     lastAction = Date()
                     navigated = true
-                    shareAfter = lastAction.addingTimeInterval(0.35)
+                    shareAfter = lastAction.addingTimeInterval(0.20)
                     frameTime = .distantPast
                     cursor = GlideCursor(width: cursor.width, height: cursor.height)
                 } else if let action = try cursor.decode(body) {
                     // Independent on-device deterministic safety gate before HID delivery!
                     if case let .tap(nx, ny) = action, let cg = model.latestFrame?.image {
                         checking = true
-                        let tapRisk = await ClientSafetyGate.inspectTap(image: cg, normalizedX: nx, normalizedY: ny)
+                        let tapRisk = await ClientSafetyGate.inspectTap(
+                            image: cg,
+                            normalizedX: nx,
+                            normalizedY: ny,
+                            goal: currentGoal
+                        )
                         checking = false
                         if let tapRisk {
                             let approved = await requestLocalConfirmation(
@@ -1121,7 +1130,7 @@ import UserNotifications
                 diagnostics.sentReply(id: replyID, at: sent)
             } else {
                 // Wait briefly for scene switch frame (e.g. right after Home or QuickLaunch)
-                try? await Task.sleep(for: .milliseconds(450))
+                try? await Task.sleep(for: .milliseconds(180))
                 if let snap = await snapshotCurrentFramePayload() {
                     try await sendJSON([
                         "type": "computer.command.acknowledged",

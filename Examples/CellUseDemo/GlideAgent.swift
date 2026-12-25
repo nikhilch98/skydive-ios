@@ -87,6 +87,7 @@ actor GlideAgent: PhoneAgent {
         struct RequestPayload: Encodable {
             let goal: String
             let model: String
+            let judge_mode: String
             let mime_type: String
             let image: String
             let width: Int
@@ -98,6 +99,7 @@ actor GlideAgent: PhoneAgent {
         let payload = RequestPayload(
             goal: goal,
             model: credentials.model,
+            judge_mode: SpeechPreferences.judgeMode,
             mime_type: "image/png",
             image: observation.screenshotPNG.base64EncodedString(),
             width: observation.frame.width,
@@ -130,7 +132,8 @@ actor GlideAgent: PhoneAgent {
                 if let risk = await ClientSafetyGate.inspectNormalizedTap(
                     pngData: observation.screenshotPNG,
                     normalizedX: x,
-                    normalizedY: y
+                    normalizedY: y,
+                    goal: goal
                 ) {
                     await update("Safety gate stopped tap: \(risk)")
                     return PhoneDecision(observation: observation, action: .finish)

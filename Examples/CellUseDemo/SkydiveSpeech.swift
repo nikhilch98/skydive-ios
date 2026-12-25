@@ -293,7 +293,7 @@ private final class SynthDelegateProxy: NSObject, AVSpeechSynthesizerDelegate, @
     private func scheduleSilenceEndpoint(for text: String, passID: UInt64) {
         silenceTimer?.cancel()
         silenceTimer = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: .milliseconds(1250), clock: .continuous) } catch { return }
+            do { try await Task.sleep(for: .milliseconds(850), clock: .continuous) } catch { return }
             guard let self, self.utteranceGeneration == passID, self.gateOpen, !self.speaking else { return }
             let latest = self.liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
             if !latest.isEmpty && latest == text {

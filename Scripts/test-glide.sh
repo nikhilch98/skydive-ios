@@ -14,8 +14,12 @@ precondition(GlideCommand.local("TYPE Hello") == .typeText("Hello"))
 precondition(GlideCommand.local("Type " + String(repeating:"x",count:33)) == nil)
 precondition(GlideCommand.local("send email") == nil)
 
-// Verify ClientSafetyGate defaults & typed-text risk detection
+// Verify secure defaults: Push-to-Talk ON by default, ReplyPrivacy ON by default, Smart judge default
+UserDefaults.standard.removeObject(forKey: SpeechPreferences.pushToTalkKey)
+UserDefaults.standard.removeObject(forKey: SpeechPreferences.judgeModeKey)
 UserDefaults.standard.removeObject(forKey: ReplyPrivacy.key)
+precondition(SpeechPreferences.pushToTalkEnabled == true)
+precondition(SpeechPreferences.judgeMode == "smart")
 precondition(ReplyPrivacy.hidePreviews == true)
 precondition(ClientSafetyGate.inspectTypedText("hello world") == nil)
 precondition(ClientSafetyGate.inspectTypedText("shortcuts://run-shortcut?name=Test") != nil)
@@ -34,11 +38,29 @@ func sample(_ labels: [String]) throws -> PhoneObservation {
     return PhoneObservation(frame:PhoneFrame(runID:UUID(),width:600,height:1000,capturedAt:0),screenshotPNG:png,decisionIndex:0,acceptedTapCount:0)
 }
 
+func iconBadgeSample(redDestructive: Bool) -> Data {
+    let image = NSImage(size: NSSize(width: 600, height: 1000))
+    image.lockFocus()
+    NSColor.white.setFill()
+    NSRect(x: 0, y: 0, width: 600, height: 1000).fill()
+    if redDestructive {
+        NSColor(calibratedRed: 0.92, green: 0.14, blue: 0.14, alpha: 1.0).setFill()
+        NSBezierPath(ovalIn: NSRect(x: 280, y: 120, width: 44, height: 44)).fill()
+    } else {
+        // Right-edge blue circular Send icon with white inner arrow glyph (AppKit y=140 -> normalizedY from top = 0.84)
+        NSColor(calibratedRed: 0.04, green: 0.48, blue: 0.98, alpha: 1.0).setFill()
+        NSBezierPath(ovalIn: NSRect(x: 516, y: 138, width: 44, height: 44)).fill()
+        NSColor.white.setFill()
+        NSRect(x: 534, y: 150, width: 8, height: 20).fill()
+    }
+    image.unlockFocus()
+    return NSBitmapImageRep(data: image.tiffRepresentation!)!.representation(using: .png, properties: [:])!
+}
+
 let agent = LabelAgent(target:"general")
 let single = try await agent.nextAction(for: sample(["General","Accessibility"]))
 guard case .tap(let x,let y) = single.action, (0.2...0.4).contains(x), (0.2...0.35).contains(y) else { fatalError("Unexpected OCR coordinates") }
 
-// Safe label ("General") should NOT trigger ClientSafetyGate, whereas "Send Money" MUST trigger ClientSafetyGate!
 let safeObs = try sample(["General"])
 let safeFlag = await ClientSafetyGate.inspectNormalizedTap(pngData: safeObs.screenshotPNG, normalizedX: x, normalizedY: y)
 precondition(safeFlag == nil)
@@ -46,11 +68,25 @@ let riskyObs = try sample(["Send Money"])
 let flagged = await ClientSafetyGate.inspectNormalizedTap(pngData: riskyObs.screenshotPNG, normalizedX: x, normalizedY: y)
 precondition(flagged != nil)
 
+// Icon-only red destructive badge caught without text unless goal explicitly says "delete"
+let redPNG = iconBadgeSample(redDestructive: true)
+let redBlocked = await ClientSafetyGate.inspectNormalizedTap(pngData: redPNG, normalizedX: 0.50, normalizedY: 0.86, goal: "Read my notes")
+precondition(redBlocked != nil)
+let redAllowed = await ClientSafetyGate.inspectNormalizedTap(pngData: redPNG, normalizedX: 0.50, normalizedY: 0.86, goal: "Delete this note")
+precondition(redAllowed == nil)
+
+// Icon-only right-edge blue Send badge caught without text unless goal explicitly says "send"
+let sendPNG = iconBadgeSample(redDestructive: false)
+let sendBlocked = await ClientSafetyGate.inspectNormalizedTap(pngData: sendPNG, normalizedX: 0.90, normalizedY: 0.84, goal: "Summarize draft")
+precondition(sendBlocked != nil)
+let sendAllowed = await ClientSafetyGate.inspectNormalizedTap(pngData: sendPNG, normalizedX: 0.90, normalizedY: 0.84, goal: "Send the message")
+precondition(sendAllowed == nil)
+
 let duplicate = try await agent.nextAction(for: sample(["General","General"]))
 precondition(duplicate.action == .finish)
 let missing = try await agent.nextAction(for: sample(["Music"]))
 precondition(missing.action == .finish)
-print("Glide local commands, OCR LabelAgent, ReplyPrivacy default and ClientSafetyGate OCR checks passed")
+print("Push-to-talk default, icon-only Send/Delete detector, OCR LabelAgent and ClientSafetyGate checks passed")
 SWIFT
 swiftc -swift-version 6 -I "$tmp" -L "$tmp" -lCellUse -Xlinker -rpath -Xlinker "$tmp" Examples/CellUseDemo/{GlideAccount,AccountUsage,ClientSafetyGate,GlideAgent}.swift "$tmp/main.swift" -o "$tmp/check"
 "$tmp/check"
