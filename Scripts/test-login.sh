@@ -31,7 +31,7 @@ import Foundation
             )
         )
         precondition(wssReq.url?.absoluteString == "wss://agy.example.com/v1/live")
-        precondition(GlideAccount.defaultModel == "gemini-helium-low")
+        precondition(GlideAccount.defaultModel == "gemini-4-hydrogen-high")
         print("Antigravity URL normalization, WS/WSS upgrade and Bearer auth header checks passed")
     }
 }

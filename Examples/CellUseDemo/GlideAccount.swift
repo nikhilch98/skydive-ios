@@ -12,8 +12,11 @@ struct AntigravityModelOption: Codable, Hashable, Identifiable, Sendable {
     let label: String
 
     static let defaults: [AntigravityModelOption] = [
-        AntigravityModelOption(id: "gemini-helium-low", label: "Gemini Helium (Fast · Default)"),
+        AntigravityModelOption(id: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High · Default)"),
+        AntigravityModelOption(id: "gemini-4-hydrogen-medium", label: "Gemini 4 Hydrogen (Medium)"),
         AntigravityModelOption(id: "gemini-4-hydrogen-low", label: "Gemini 4 Hydrogen (Low)"),
+        AntigravityModelOption(id: "gemini-helium-low", label: "Gemini Helium (Low)"),
+        AntigravityModelOption(id: "gemini-helium-high", label: "Gemini Helium (High)"),
         AntigravityModelOption(id: "gemini-4-carbon-low", label: "Gemini 4 Carbon (Low)"),
         AntigravityModelOption(id: "gemini-4-carbon-medium", label: "Gemini 4 Carbon (Medium)"),
         AntigravityModelOption(id: "gemini-4-neon-low", label: "Gemini 4 Neon (Low)"),
@@ -69,11 +72,25 @@ struct SessionVault {
 }
 
 @MainActor @Observable final class GlideAccount {
-    static let defaultModel = "gemini-helium-low"
+    static let defaultModel = "gemini-4-hydrogen-high"
+    private static let migratedHydrogenHighKey = "skydive.defaultModel.hydrogenHigh.v1"
 
     private let http = URLSession(configuration: .ephemeral)
     private let vault = SessionVault()
-    private var session = SessionVault().read()
+    private var session: AntigravityServerSession?
+
+    init() {
+        var loaded = vault.read()
+        if !UserDefaults.standard.bool(forKey: Self.migratedHydrogenHighKey) {
+            UserDefaults.standard.set(true, forKey: Self.migratedHydrogenHighKey)
+            if var current = loaded, current.model == "gemini-helium-low" {
+                current.model = Self.defaultModel
+                try? vault.write(current)
+                loaded = current
+            }
+        }
+        self.session = loaded
+    }
 
     private(set) var busy = false
     private(set) var availableModels: [AntigravityModelOption] = AntigravityModelOption.defaults

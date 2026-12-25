@@ -18,11 +18,14 @@ from typing import Any, Callable
 
 from server.image_crop import crop_target_jpeg_b64
 
-DEFAULT_MODEL = "gemini-helium-low"
+DEFAULT_MODEL = "gemini-4-hydrogen-high"
 JUDGE_MODEL = "gemini-helium-low"
 SUPPORTED_MODELS: list[dict[str, str]] = [
-    {"id": "gemini-helium-low", "label": "Gemini Helium (Fast · Default)"},
+    {"id": "gemini-4-hydrogen-high", "label": "Gemini 4 Hydrogen (High · Default)"},
+    {"id": "gemini-4-hydrogen-medium", "label": "Gemini 4 Hydrogen (Medium)"},
     {"id": "gemini-4-hydrogen-low", "label": "Gemini 4 Hydrogen (Low)"},
+    {"id": "gemini-helium-low", "label": "Gemini Helium (Low)"},
+    {"id": "gemini-helium-high", "label": "Gemini Helium (High)"},
     {"id": "gemini-4-carbon-low", "label": "Gemini 4 Carbon (Low)"},
     {"id": "gemini-4-carbon-medium", "label": "Gemini 4 Carbon (Medium)"},
     {"id": "gemini-4-neon-low", "label": "Gemini 4 Neon (Low)"},
@@ -32,10 +35,13 @@ SUPPORTED_MODELS: list[dict[str, str]] = [
 FAMILY_ALIASES: dict[str, str] = {
     "": DEFAULT_MODEL,
     "default": DEFAULT_MODEL,
+    "hydrogen-high": "gemini-4-hydrogen-high",
+    "hydrogen": "gemini-4-hydrogen-high",
+    "gemini-4-hydrogen": "gemini-4-hydrogen-high",
+    "hydrogen-low": "gemini-4-hydrogen-low",
     "helium": "gemini-helium-low",
     "gemini-helium": "gemini-helium-low",
-    "hydrogen": "gemini-4-hydrogen-low",
-    "gemini-4-hydrogen": "gemini-4-hydrogen-low",
+    "helium-high": "gemini-helium-high",
     "carbon": "gemini-4-carbon-low",
     "gemini-4-carbon": "gemini-4-carbon-low",
     "neon": "gemini-4-neon-low",
@@ -130,7 +136,7 @@ _RISKY_TEXT_RE = re.compile(
     re.I,
 )
 _MULTI_APP_GOAL_RE = re.compile(
-    r"\b(home\s+screen|switch\s+to|then\s+open|and\s+open|go\s+home|spotlight|search\s+for\s+app)\b",
+    r"\b(open\s+\w+|launch\s+\w+|home\s+screen|switch\s+to|then\s+open|and\s+open|go\s+home|spotlight|search\s+for\s+app)\b",
     re.I,
 )
 _GENERIC_ICON_LABELS = {"", "icon", "button", "btn", "arrow", "circle", "symbol", "action", "item", "control", "tap"}

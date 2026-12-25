@@ -340,7 +340,7 @@ class BridgeSecurityAndProtocolTests(unittest.IsolatedAsyncioTestCase):
             await w.wait_closed()
             body = json.loads(raw.split(b"\r\n\r\n", 1)[1])
             self.assertTrue(body["ok"])
-            self.assertEqual(body["default_model"], "gemini-helium-low")
+            self.assertEqual(body["default_model"], "gemini-4-hydrogen-high")
 
             r, w = await asyncio.open_connection("127.0.0.1", port)
             sec_key = base64.b64encode(os.urandom(16)).decode("ascii")
@@ -359,10 +359,10 @@ class BridgeSecurityAndProtocolTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(b"101 Switching Protocols", resp_head)
             self.assertIn(compute_accept_key(sec_key).encode("ascii"), resp_head)
 
-            w.write(_mask_ws_frame(json.dumps({"type": "session.start", "model": "helium", "judge_mode": "smart"})))
+            w.write(_mask_ws_frame(json.dumps({"type": "session.start", "model": "hydrogen-high", "judge_mode": "smart"})))
             await w.drain()
             ready = await _read_server_ws_json(r)
-            self.assertEqual(ready, {"type": "session.ready", "model": "gemini-helium-low", "judge_mode": "smart"})
+            self.assertEqual(ready, {"type": "session.ready", "model": "gemini-4-hydrogen-high", "judge_mode": "smart"})
 
             w.write(
                 _mask_ws_frame(
