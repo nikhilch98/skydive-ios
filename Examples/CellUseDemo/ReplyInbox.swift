@@ -137,7 +137,7 @@ struct ReplyHistory: View {
 }
 
 struct ReplyPreferences: View {
-    @AppStorage("replies.private") private var hide = false
+    @AppStorage("replies.private") private var hide = true
     var body: some View {
         Section {
             Toggle("Hide reply previews",isOn:$hide)

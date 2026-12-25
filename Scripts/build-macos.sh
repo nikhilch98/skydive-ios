@@ -5,6 +5,17 @@ if [[ "$(uname -s)" != Darwin ]]; then
   echo "The iOS app build requires macOS and Xcode 27. Use WSL for protocol tests." >&2
   exit 1
 fi
+export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+if ! command -v rg >/dev/null 2>&1; then
+  for rg_dir in \
+    "/Applications/Visual Studio Code.app/Contents/Resources/app/node_modules/@vscode/ripgrep/bin" \
+    "/Applications/Cursor.app/Contents/Resources/app/node_modules/@vscode/ripgrep/bin"; do
+    if [[ -x "$rg_dir/rg" ]]; then
+      export PATH="$rg_dir:$PATH"
+      break
+    fi
+  done
+fi
 for tool in python3 git rustup cargo rg xcodegen xcodebuild; do
   command -v "$tool" >/dev/null || { echo "Missing build tool: $tool" >&2; exit 1; }
 done

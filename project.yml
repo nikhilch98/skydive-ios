@@ -9,9 +9,6 @@ settings:
     IPHONEOS_DEPLOYMENT_TARGET: "27.0"
     "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
 packages:
-  WebRTC:
-    url: https://github.com/stasel/WebRTC.git
-    exactVersion: 159.0.0
   CellUse:
     path: .
   CellUseNative:
@@ -124,7 +121,6 @@ targets:
         embed: true
       - target: GlideTunnel
         embed: true
-      - package: WebRTC
       - package: DeviceHubKit
         product: DeviceHubMedia
       - package: DeviceHubKit

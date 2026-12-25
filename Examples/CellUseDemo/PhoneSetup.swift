@@ -42,14 +42,14 @@ struct PhoneSetup: View {
     }
     private var detail: String {
         switch stage {
-        case .welcome: return returning ? "Skydive will use your saved pairing. Keep your iPhone unlocked and Wi-Fi on." : "Skydive needs a local connection to see your screen and tap for you. You choose when to share with OpenAI."
+        case .welcome: return returning ? "Skydive will use your saved pairing. Keep your iPhone unlocked and Wi-Fi on." : "Skydive needs a local connection to see your screen and tap for you. Screen frames are sent only to your Antigravity server during a task."
         case .starting: return "Allow the requests from iOS. You may need to enter your iPhone passcode."
         case .pair: return "You’ll make a quick visit to Settings. Read the steps first so you know where to go."
         case .pairing:
             return model.pairingCode == nil ? "Stay here until your six-digit code appears." : "Remember these digits before you switch to Settings. Only enter them on this iPhone."
         case .choose: return "Choose only the iPhone you’re holding."
         case .finding: return "Keep Wi-Fi on and hold your phone upright. Skydive is checking the screen and touch controls."
-        case .ready: return "Your iPhone is connected. Screen sharing with OpenAI starts only when you start a live session."
+        case .ready: return "Your iPhone is connected. Screen frames are sent to your Antigravity server only when you run a task."
         case .failed: return issue
         }
     }
@@ -132,7 +132,7 @@ struct PhoneSetup: View {
         }
         .sheet(isPresented:$tools,onDismiss:{ stage = model.phoneReady ? .ready : .welcome }) {
             NavigationStack {
-                ScrollView { GlidePanel(model:model).padding() }
+                ScrollView { GlidePanel(model:model,account:GlideAccount()).padding() }
                     .navigationTitle("Other controls").navigationBarTitleDisplayMode(.inline)
                     .toolbar { Button("Done") { tools = false } }
             }

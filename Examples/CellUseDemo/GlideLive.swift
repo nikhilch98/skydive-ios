@@ -1,171 +1,46 @@
 import AVFoundation
-import UIKit
-import UserNotifications
 import CellUse
 import CellUseRuntime
 import DeviceHubClient
 import DeviceHubCore
 import DeviceHubMedia
 import Foundation
-@preconcurrency import WebRTC
-
-private struct IncomingEvent: Sendable {
-    let data: Data
-    let arrival: Double
-}
-
-private struct IncomingFeedback: Sendable {
-    let feedback: FastFeedback
-    let arrival: Double
-}
-
-private final class Events: NSObject, RTCDataChannelDelegate {
-    let stream: AsyncStream<IncomingEvent>
-    let feedbackStream: AsyncStream<IncomingFeedback>
-    private let sink: AsyncStream<IncomingEvent>.Continuation
-    private let feedbackSink: AsyncStream<IncomingFeedback>.Continuation
-    override init() {
-        (stream,sink) = AsyncStream.makeStream(of:IncomingEvent.self,bufferingPolicy:.bufferingOldest(128))
-        (feedbackStream,feedbackSink) = AsyncStream.makeStream(of:IncomingFeedback.self,bufferingPolicy:.bufferingOldest(256))
-        super.init()
-    }
-    func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
-        if dataChannel.readyState == .closed {
-            sink.finish()
-            feedbackSink.finish()
-        }
-    }
-    func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
-        let arrival = ProcessInfo.processInfo.systemUptime
-        if let fast = ReplyPipeline.extractFastFeedback(from:buffer.data) {
-            if case .ignore = fast { return }
-            if case .dropped = feedbackSink.yield(IncomingFeedback(feedback:fast,arrival:arrival)) {
-                if case .inkBatch = fast {
-                    if case .dropped = sink.yield(IncomingEvent(data:buffer.data,arrival:arrival)) { sink.finish() }
-                }
-            }
-            return
-        }
-        if case .dropped = sink.yield(IncomingEvent(data:buffer.data,arrival:arrival)) { sink.finish() }
-    }
-    func finish() {
-        sink.finish()
-        feedbackSink.finish()
-    }
-}
+import UIKit
+import UserNotifications
 
 @MainActor @Observable final class GlideLive {
-    private static let ssl: Void = { RTCInitializeSSL() }()
-    @ObservationIgnored private var capture: SkydiveAudio?
-    @ObservationIgnored private var callFactory: RTCPeerConnectionFactory?
     private(set) var active = false
     private(set) var connected = false
     private(set) var message = ""
     private(set) var note: SessionNote?
-    private var lastHelp: (text:String, time:Double)?
+    private(set) var liveTranscript = ""
+    private(set) var turnBusy = false
+    private(set) var pushToTalkListening = false
+    private(set) var pendingConfirmation: PendingActionConfirmation?
+
+    private var lastHelp: (text: String, time: Double)?
     private var lastServerReplyAt = -Double.infinity
-    private var noteExpiry: Task<Void,Never>?
+    private var noteExpiry: Task<Void, Never>?
     private var acceptingNotesSince = Double.infinity
 
-    private func display(_ next: SessionNote?, arrival: Double? = nil) {
-        guard streaming else { return }
-        let now = ProcessInfo.processInfo.systemUptime
-        if ReplyPipeline.shouldIgnoreDisplay(
-            incoming:next,
-            current:note,
-            isLocal:arrival == nil,
-            sinceLastServerReply:now - lastServerReplyAt
-        ) { return }
-        if let next, next.kind == .help, arrival == nil {
-            if let lastHelp, lastHelp.text == next.text, now - lastHelp.time < 15 { return }
-            lastHelp = (next.text,now)
-        }
-        guard note != next || arrival != nil else { return }
-        let start = ProcessInfo.processInfo.systemUptime
-        noteExpiry?.cancel()
-        note = next
-        if let next, next.needsAlert, arrival != nil {
-            lastServerReplyAt = start
-        }
-        var islandRequested: Bool?
-        if let next {
-            let hidePreview = UserDefaults.standard.bool(forKey:"replies.private")
-            let preview = next.islandPreview(hidden:hidePreview)
-            if next.needsAlert {
-                let requested = activity.requestReply(preview,hidden:hidePreview)
-                islandRequested = requested
-                if !requested && leftApp {
-                    deliverFallbackNotification(preview,hidden:hidePreview)
-                }
-            } else {
-                activity.update(.feedback(preview))
-            }
-        } else {
-            activity.update(audioReady ? .sharing : .ready)
-        }
-        diagnostics.record(.feedback,.processed,since:start,arrival:arrival,
-            notice:next.flatMap { GlideReport.Notice(rawValue:$0.kind.rawValue) } ?? .cleared,
-            islandRequested:islandRequested)
-        guard let next else { return }
-        let lifetime: Int = switch next.kind {
-        case .reply: 24
-        case .done, .help: 18
-        case .progress: 5
-        }
-        noteExpiry = Task { [weak self] in
-            do { try await Task.sleep(for:.seconds(lifetime)) } catch { return }
-            self?.display(nil)
-        }
-    }
-
-    private func deliverFallbackNotification(_ preview: SessionNote, hidden: Bool) {
-        let title = SessionActivity.alertTitle(for:preview.kind,hidden:hidden)
-        let body = hidden ? "Open Skydive to read the reply." : preview.text
-        Task {
-            let center = UNUserNotificationCenter.current()
-            let settings = await center.notificationSettings()
-            let status = settings.authorizationStatus
-            guard status == .authorized || status == .provisional else { return }
-            let content = UNMutableNotificationContent()
-            content.title = title
-            content.body = body
-            content.sound = .default
-            content.interruptionLevel = .active
-            let request = UNNotificationRequest(
-                identifier:"skydive-reply-\(UUID().uuidString)",
-                content:content,
-                trigger:nil
-            )
-            try? await center.add(request)
-        }
-    }
-
-    private func clearNotes() {
-        lastHelp = nil
-        lastServerReplyAt = -Double.infinity
-        acceptingNotesSince = .infinity
-        noteExpiry?.cancel()
-        noteExpiry = nil
-        note = nil
-    }
     private(set) var issue: ControlIssue? {
         didSet { activity.setIssue(issue) }
     }
     private(set) var inputs = 0
     @ObservationIgnored private let activity = SessionActivity()
-    private var run: Task<Void,Never>?
-    private var pump: Task<Void,Never>?
-    private var feedbackPump: Task<Void,Never>?
-    private var heartbeat: Task<Void,Never>?
-    private var audioMonitor: Task<Void,Never>?
+    @ObservationIgnored private let speech = SkydiveSpeech()
+    @ObservationIgnored private let wsSession = URLSession(configuration: .ephemeral)
+    private var socket: URLSessionWebSocketTask?
+
+    private var run: Task<Void, Never>?
+    private var pump: Task<Void, Never>?
+    private var heartbeat: Task<Void, Never>?
+    private var audioMonitor: Task<Void, Never>?
     private(set) var audioReady = false
     private(set) var quietInput = false
     private weak var frameModel: ProbeModel?
-    private var peer: RTCPeerConnection?
-    private var channel: RTCDataChannel?
-    private var events: Events?
-    private var cursor = GlideCursor(width:720,height:1560)
-    private var receipts: [String:[String:Any]] = [:]
+    private var cursor = GlideCursor(width: 720, height: 1560)
+    private var receipts: [String: [String: Any]] = [:]
     @ObservationIgnored let diagnostics = GlideDiagnostics()
     @ObservationIgnored private let frameGate = SignalGate()
     @ObservationIgnored private var audioObserver: NSObjectProtocol?
@@ -185,19 +60,123 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     private(set) var paused = false
     private(set) var failedInputs = 0
     private var transition = UUID()
-    private var microphone: RTCAudioTrack?
-    private var contactTimeout: Task<Void,Never>?
+    private var contactTimeout: Task<Void, Never>?
     private var scrollInFlight = false
     private var feedback = NavigationFeedback()
     private var contactStart = 0.0
     private var lastMovement = 0.0
     private var touching = false
+    private weak var usageAccount: GlideAccount?
+    private var armed = false
+    var streaming: Bool { connected && armed }
+    private(set) var needsUnmute = false
+
+    private var localConfirmContinuation: CheckedContinuation<Bool, Never>?
+    private var sentVideoFrames = 0
+
+    var pushToTalkMode: Bool {
+        UserDefaults.standard.bool(forKey: "speech.pushToTalk")
+    }
+
+    static var disconnectVPNOnStop: Bool {
+        if UserDefaults.standard.object(forKey: "vpn.disconnectOnStop") == nil {
+            return true
+        }
+        return UserDefaults.standard.bool(forKey: "vpn.disconnectOnStop")
+    }
+
+    private func display(_ next: SessionNote?, arrival: Double? = nil, speakAloud: Bool = false) {
+        guard streaming else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if ReplyPipeline.shouldIgnoreDisplay(
+            incoming: next,
+            current: note,
+            isLocal: arrival == nil,
+            sinceLastServerReply: now - lastServerReplyAt
+        ) { return }
+        if let next, next.kind == .help, arrival == nil {
+            if let lastHelp, lastHelp.text == next.text, now - lastHelp.time < 15 { return }
+            lastHelp = (next.text, now)
+        }
+        guard note != next || arrival != nil else { return }
+        let start = ProcessInfo.processInfo.systemUptime
+        noteExpiry?.cancel()
+        note = next
+        if let next, next.needsAlert, arrival != nil {
+            lastServerReplyAt = start
+        }
+        var islandRequested: Bool?
+        if let next {
+            let hidePreview = ReplyPrivacy.hidePreviews
+            let preview = next.islandPreview(hidden: hidePreview)
+            if next.needsAlert {
+                let requested = activity.requestReply(preview, hidden: hidePreview)
+                islandRequested = requested
+                if !requested && leftApp {
+                    deliverFallbackNotification(preview, hidden: hidePreview)
+                }
+                if speakAloud {
+                    speech.speak(next.text)
+                }
+            } else {
+                activity.update(.feedback(preview))
+            }
+        } else {
+            activity.update(audioReady ? .sharing : .ready)
+        }
+        diagnostics.record(
+            .feedback, .processed, since: start, arrival: arrival,
+            notice: next.flatMap { GlideReport.Notice(rawValue: $0.kind.rawValue) } ?? .cleared,
+            islandRequested: islandRequested
+        )
+        guard let next else { return }
+        let lifetime: Int = switch next.kind {
+        case .reply: 24
+        case .done, .help: 18
+        case .progress: 5
+        }
+        noteExpiry = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(lifetime)) } catch { return }
+            self?.display(nil)
+        }
+    }
+
+    private func deliverFallbackNotification(_ preview: SessionNote, hidden: Bool) {
+        let title = SessionActivity.alertTitle(for: preview.kind, hidden: hidden)
+        let body = hidden ? "Open Skydive to read the reply." : preview.text
+        Task {
+            let center = UNUserNotificationCenter.current()
+            let settings = await center.notificationSettings()
+            let status = settings.authorizationStatus
+            guard status == .authorized || status == .provisional else { return }
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            content.sound = .default
+            content.interruptionLevel = .active
+            let request = UNNotificationRequest(
+                identifier: "skydive-reply-\(UUID().uuidString)",
+                content: content,
+                trigger: nil
+            )
+            try? await center.add(request)
+        }
+    }
+
+    private func clearNotes() {
+        lastHelp = nil
+        lastServerReplyAt = -Double.infinity
+        acceptingNotesSince = .infinity
+        noteExpiry?.cancel()
+        noteExpiry = nil
+        note = nil
+    }
 
     private func cancelContact() {
         contactTimeout?.cancel()
         contactTimeout = nil
         guard touching || cursor.dragStart != nil else { return }
-        cursor = GlideCursor(width:cursor.width,height:cursor.height)
+        cursor = GlideCursor(width: cursor.width, height: cursor.height)
         transition = UUID()
         frameGate.signal()
         if touching, let device { Task { try? await device.command(.releaseAllInput) } }
@@ -207,17 +186,92 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     private func resetTouchTimeout() {
         contactTimeout?.cancel()
         contactTimeout = Task { [weak self] in
-            do { try await Task.sleep(for:.seconds(6)) } catch { return }
+            do { try await Task.sleep(for: .seconds(6)) } catch { return }
             self?.cancelContact()
         }
     }
 
+    func refreshSpeechGate() {
+        let allowVoice = streaming && !turnBusy && pendingConfirmation == nil &&
+            (!pushToTalkMode || pushToTalkListening)
+        speech.setListeningGate(allowVoice)
+    }
 
-    private weak var usageAccount: GlideAccount?
-    private var armed = false
-    var streaming: Bool { connected && armed }
+    func togglePushToTalk() {
+        guard streaming, pushToTalkMode, !turnBusy, pendingConfirmation == nil else { return }
+        if pushToTalkListening {
+            speech.flushPendingUtterance()
+            pushToTalkListening = false
+            refreshSpeechGate()
+        } else {
+            pushToTalkListening = true
+            refreshSpeechGate()
+            message = "Listening… tap again when finished."
+        }
+    }
 
-    private(set) var needsUnmute = false
+    func submitTextGoal(_ raw: String) {
+        let goal = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard streaming, !goal.isEmpty, pendingConfirmation == nil else { return }
+        pushToTalkListening = false
+        refreshSpeechGate()
+        Task { @MainActor [weak self] in
+            await self?.beginTurn(goal: goal)
+        }
+    }
+
+    func approveConfirmation() {
+        guard let pending = pendingConfirmation else { return }
+        pendingConfirmation = nil
+        if issue == .confirmation { issue = nil }
+        if pending.isLocalIntercept {
+            localConfirmContinuation?.resume(returning: true)
+            localConfirmContinuation = nil
+        } else {
+            Task {
+                try? await sendJSON([
+                    "type": "turn.confirm_response",
+                    "confirm_id": pending.id,
+                    "approved": true,
+                ])
+            }
+        }
+        refreshSpeechGate()
+    }
+
+    func denyConfirmation() {
+        guard let pending = pendingConfirmation else { return }
+        pendingConfirmation = nil
+        if issue == .confirmation { issue = nil }
+        if pending.isLocalIntercept {
+            localConfirmContinuation?.resume(returning: false)
+            localConfirmContinuation = nil
+        } else {
+            turnBusy = false
+            Task {
+                try? await sendJSON([
+                    "type": "turn.confirm_response",
+                    "confirm_id": pending.id,
+                    "approved": false,
+                ])
+            }
+        }
+        refreshSpeechGate()
+        message = pushToTalkMode ? "Action cancelled. Tap Speak for a new request." : "Action cancelled. What would you like to do?"
+    }
+
+    private func requestLocalConfirmation(id: String, summary: String, reason: String) async -> Bool {
+        let prompt = PendingActionConfirmation(id: id, summary: summary, reason: reason, isLocalIntercept: true)
+        pendingConfirmation = prompt
+        issue = .confirmation
+        refreshSpeechGate()
+        if let alertNote = SessionNote(.help, "Confirm in Skydive: \(summary)") {
+            display(alertNote, arrival: ProcessInfo.processInfo.systemUptime, speakAloud: false)
+        }
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            self.localConfirmContinuation = continuation
+        }
+    }
 
     func resumeFromButton(_ model: ProbeModel) {
         guard paused else { return }
@@ -238,120 +292,60 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         shareAfter = Date()
         frameTime = .distantPast
         do {
-            if AVAudioSession.sharedInstance().category == .record { try PhoneMic.activate() }
-            else { try Self.activateAudio() }
-        } catch { audioFailed(); return }
-        microphone?.isEnabled = true
-        guard capture?.startCapture() == true else {
-            recordInput()
-            audioFailed()
+            try speech.start()
+        } catch {
+            stop("Couldn’t start on-device speech: \(error.localizedDescription)", .connectionFailed)
             return
         }
         diagnostics.sharing(true)
         acceptingNotesSince = ProcessInfo.processInfo.systemUptime
         issue = nil
+        audioReady = true
+        quietInput = false
         activity.ensureActive()
-        activity.update(.ready)
-        if let capture { activity.follow(capture) }
+        activity.update(.sharing)
+        activity.follow(speech.waveform)
+        diagnostics.firstSound()
+        pushToTalkListening = false
+        refreshSpeechGate()
+        message = pushToTalkMode ? "Tap Speak or type a request below." : "What would you like to do?"
         monitorAudio()
-    }
-
-    private func recordInput() {
-        guard let capture else { return }
-        let session = AVAudioSession.sharedInstance()
-        diagnostics.route(muted:AVAudioApplication.shared.isInputMuted,
-                          builtIn:session.currentRoute.inputs.contains { $0.portType == .builtInMic },
-                          recordingOnly:session.category == .record, signal:capture.hasSignal)
-        diagnostics.input(frames:Int(capture.inputFrames), forwarded:Int(capture.deliveredFrames),
-                          signal:capture.hasSignal, status:capture.lastStatus)
     }
 
     private func monitorAudio() {
         audioMonitor?.cancel()
-        audioReady = false
-        quietInput = false
-        message = "Starting the microphone…"
-        guard let pc = peer else { return }
-        audioMonitor = Task {
-            var health = AudioHealth(now:ProcessInfo.processInfo.systemUptime)
-            while !Task.isCancelled && streaming {
-                do { try await Task.sleep(for:.milliseconds(audioReady ? 500 : (quietInput ? 400 : 125))) } catch { return }
-                guard !Task.isCancelled, streaming, peer === pc else { return }
-                let counters: MediaCounters = await withCheckedContinuation { reply in
-                    pc.statistics { report in
-                        var sample = MediaCounters()
-                        for stat in report.statistics.values {
-                            sample.include(type:stat.type,values:stat.values)
-                        }
-                        reply.resume(returning:sample)
-                    }
-                }
-                guard !Task.isCancelled, streaming, peer === pc else { return }
-                recordInput()
+        audioMonitor = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                guard !Task.isCancelled, let self, self.streaming else { return }
+                let session = AVAudioSession.sharedInstance()
+                self.diagnostics.route(
+                    muted: AVAudioApplication.shared.isInputMuted,
+                    builtIn: session.currentRoute.inputs.contains { $0.portType == .builtInMic },
+                    recordingOnly: session.category == .record,
+                    signal: self.speech.waveform.hasSignal
+                )
+                self.diagnostics.input(
+                    frames: self.speech.waveform.inputFrames,
+                    forwarded: self.speech.waveform.inputFrames,
+                    signal: self.speech.waveform.hasSignal,
+                    status: 0
+                )
+                self.diagnostics.media(
+                    audio: self.speech.waveform.inputFrames / 960,
+                    video: self.sentVideoFrames,
+                    seconds: Double(self.speech.waveform.inputFrames) / 48000.0,
+                    energy: self.speech.waveform.hasSignal ? 1.0 : 0.0
+                )
                 if AVAudioApplication.shared.isInputMuted {
-                    pause()
-                    issue = .muted
-                    needsUnmute = true
-                    message = "Skydive’s microphone is muted."
-                    return
-                }
-                diagnostics.media(audio:counters.audioPackets,video:counters.videoPackets,
-                                  seconds:counters.sampledSeconds,energy:counters.energy)
-                var measured = counters
-                measured.rawSignal = capture?.hasSignal
-                measured.deliveredFrames = capture?.deliveredFrames
-                switch health.update(measured,now:ProcessInfo.processInfo.systemUptime) {
-                case .pending: break
-                case .flowing:
-                    if !audioReady {
-                        diagnostics.firstSound()
-                        audioReady = true
-                        if note == nil { activity.update(.sharing) }
-                        quietInput = false
-                        message = "What would you like to do?"
-                    }
-                case .quiet:
-                    if !quietInput {
-                        audioReady = false
-                        quietInput = true
-                        message = "Try Voice Memos with Skydive closed. If that’s silent too, restart your iPhone."
-                    }
-                case .noVideo:
-                    stop("Your screen wasn’t sending. Start a new session to retry.", .connectionFailed)
-                    return
-                case .restart:
-                    audioReady = false
-                    quietInput = false
-                    diagnostics.restartedAudio()
-                    message = "Reconnecting the microphone…"
-                    microphone?.isEnabled = false
-                    capture?.stopCapture()
-                    do {
-                        try await Task.sleep(for:.milliseconds(250))
-                        guard !Task.isCancelled, streaming, peer === pc else { return }
-                        try AVAudioSession.sharedInstance().setActive(false)
-                        try PhoneMic.activate(alternate:true)
-                        microphone?.isEnabled = true
-                        guard capture?.startCapture() == true else {
-                            recordInput()
-                            audioFailed()
-                            return
-                        }
-                    } catch {
-                        guard !Task.isCancelled, streaming, peer === pc else { return }
-                        audioFailed()
-                        return
-                    }
-                case .stalled:
-                    audioFailed()
+                    self.pause()
+                    self.issue = .muted
+                    self.needsUnmute = true
+                    self.message = "Skydive’s microphone is muted."
                     return
                 }
             }
         }
-    }
-
-    private func audioFailed() {
-        stop("The microphone stopped sending audio. Start a new session to retry.", .connectionFailed)
     }
 
     func pause() {
@@ -359,16 +353,22 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         launcher.cancelLaunch()
         transition = UUID()
         cancelContact()
+        if let cont = localConfirmContinuation {
+            localConfirmContinuation = nil
+            cont.resume(returning: false)
+        }
+        pendingConfirmation = nil
+        turnBusy = false
+        pushToTalkListening = false
+        Task { try? await sendJSON(["type": "session.pause"]) }
         armed = false
         paused = true
         frameGate.signal()
         shareAfter = .distantFuture
         frameTime = .distantPast
         audioMonitor?.cancel(); audioMonitor = nil; audioReady = false
-        microphone?.isEnabled = false
-        capture?.stopCapture()
-        recordInput()
-        try? AVAudioSession.sharedInstance().setActive(false,options:.notifyOthersOnDeactivation)
+        speech.stop()
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         diagnostics.sharing(false)
         clearNotes()
         issue = nil
@@ -388,7 +388,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         transition = UUID()
         frameGate.signal()
         frameTime = .distantPast
-        cursor = GlideCursor(width:cursor.width,height:cursor.height)
+        cursor = GlideCursor(width: cursor.width, height: cursor.height)
         if armed { shareAfter = Date().addingTimeInterval(0.25) }
     }
 
@@ -398,8 +398,15 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         if let audioObserver { NotificationCenter.default.removeObserver(audioObserver) }
         audioObserver = nil
         cancelContact()
-        recordInput()
-        capture?.stopCapture()
+        if let cont = localConfirmContinuation {
+            localConfirmContinuation = nil
+            cont.resume(returning: false)
+        }
+        pendingConfirmation = nil
+        turnBusy = false
+        pushToTalkListening = false
+        liveTranscript = ""
+        speech.stop()
         clearNotes()
         let failureIssue: ControlIssue? = switch end {
         case .phoneDisconnected: .disconnected
@@ -407,7 +414,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         case .confirmation: .confirmation
         default: nil
         }
-        activity.end(issue:failureIssue)
+        activity.end(issue: failureIssue)
         issue = nil
         diagnostics.finish(end)
         if let usageAccount { diagnostics.measureEnd(usageAccount) }
@@ -415,53 +422,72 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         active = false; connected = false; generation = UUID()
         armed = false; paused = false
         audioMonitor?.cancel(); audioMonitor = nil; audioReady = false
-        microphone?.isEnabled = false; microphone = nil
         transition = UUID()
         frameGate.signal()
         frameModel?.liveFrameSignal?.finish()
         frameModel?.liveFrameSignal = nil
+        let disconnectVPN = Self.disconnectVPNOnStop
         if let model = frameModel, let id = device?.id {
-            // Stop local capture too. Leave the paired VPN available.
             Task { @MainActor in
-                guard !self.active, model.session?.id == id, !model.closing else { return }
-                await model.stop()
+                guard !self.active else { return }
+                if model.session?.id == id, !model.closing {
+                    await model.stop()
+                }
+                if disconnectVPN {
+                    model.localConnection.disconnect()
+                }
             }
         }
         frameModel = nil
         heartbeat?.cancel(); heartbeat = nil
-        feedbackPump?.cancel(); feedbackPump = nil
         run?.cancel(); pump?.cancel(); run = nil; pump = nil
-        events?.finish(); events = nil
-        channel?.delegate = nil; channel?.close(); channel = nil
-        peer?.close(); peer = nil; device = nil
-        callFactory = nil
-        capture = nil
+        socket?.cancel(with: .normalClosure, reason: nil)
+        socket = nil
+        device = nil
         try? AVAudioSession.sharedInstance().setPreferredInput(nil)
-        try? AVAudioSession.sharedInstance().setActive(false,options:.notifyOthersOnDeactivation)
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         message = end == .stopped || end == .hangup ? "" : reason
     }
 
-    func start(_ model: ProbeModel, _ account: GlideAccount, meter: Task<AccountUsage?,Never>, tappedAt: Double) {
+    func start(_ model: ProbeModel, _ account: GlideAccount, meter: Task<AccountUsage?, Never>, tappedAt: Double) {
         guard !active, model.canArmControlDemo, let session = model.session,
               let frame = model.latestFrame, frame.image.height > frame.image.width else {
             message = "Connect your iPhone in portrait first."; return
         }
-        active = true; message = "Connecting…"; device = session
+        active = true; message = "Connecting to Antigravity…"; device = session
         frameModel = model
         origin = ProcessInfo.processInfo.systemUptime
         failedInputs = 0; frameTime = .distantPast; lastAction = .distantPast
         failedLaunches.removeAll()
         leftApp = false; checking = false; inputs = 0; receipts.removeAll()
-        originalSize = CGSize(width:frame.image.width,height:frame.image.height)
-        cursor = GlideCursor(width:720,height:2*Int((360*originalSize.height/originalSize.width).rounded()))
+        sentVideoFrames = 0
+        turnBusy = false; pendingConfirmation = nil; liveTranscript = ""
+        originalSize = CGSize(width: frame.image.width, height: frame.image.height)
+        cursor = GlideCursor(width: 720, height: 2 * Int((360 * originalSize.height / originalSize.width).rounded()))
         let id = generation
         feedback = NavigationFeedback()
-        diagnostics.start(at:origin,tappedAt:tappedAt)
+        diagnostics.start(at: origin, tappedAt: tappedAt)
         usageAccount = account
         diagnostics.measureStart(meter)
         failure = .connectionFailed
-        audioObserver = NotificationCenter.default.addObserver(forName:AVAudioSession.interruptionNotification,
-            object:AVAudioSession.sharedInstance(),queue:.main) { [weak self] note in
+
+        speech.onTranscriptUpdate = { [weak self] partial in
+            self?.liveTranscript = partial
+        }
+        speech.onUtterance = { [weak self] spoken in
+            guard let self, self.generation == id, self.streaming else { return }
+            self.pushToTalkListening = false
+            self.refreshSpeechGate()
+            Task { @MainActor [weak self] in
+                await self?.beginTurn(goal: spoken)
+            }
+        }
+
+        audioObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] note in
             guard let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
                   type == AVAudioSession.InterruptionType.began.rawValue else { return }
             Task { @MainActor in
@@ -474,310 +500,336 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                 }
             }
         }
+
         run = Task {
             do {
-                guard await AVAudioApplication.requestRecordPermission() else { throw GlideError("Allow microphone access in Settings.") }
+                try await SkydiveSpeech.requestPermissions()
                 try Task.checkCancellation()
-                try await connect(model,account)
-            } catch { if generation == id { stop(error.localizedDescription, failure) } }
+                try await connect(model, account)
+            } catch {
+                if generation == id { stop(error.localizedDescription, failure) }
+            }
         }
     }
 
-    private static func activateAudio() throws {
-        let audio = AVAudioSession.sharedInstance()
-        try audio.setCategory(.playAndRecord,mode:.default,options:[.defaultToSpeaker,.allowBluetoothHFP,.mixWithOthers])
-        try? audio.setPreferredSampleRate(48000)
-        try? audio.setPreferredIOBufferDuration(0.01)
-        try? audio.setAllowHapticsAndSystemSoundsDuringRecording(true)
-        try audio.setActive(true)
+    private func sendJSON(_ object: [String: Any]) async throws {
+        guard let socket else { throw GlideError("Bridge connection is closed.") }
+        let data = try JSONSerialization.data(withJSONObject: object)
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw GlideError("Failed to encode bridge packet.")
+        }
+        try await socket.send(.string(text))
+    }
+
+    nonisolated private static func encodeFrameJPEG(_ cgImage: CGImage, targetWidth: Int, targetHeight: Int) -> String? {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = true
+        let size = CGSize(width: targetWidth, height: targetHeight)
+        let rendered = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            UIImage(cgImage: cgImage).draw(in: CGRect(origin: .zero, size: size))
+        }
+        return rendered.jpegData(compressionQuality: 0.72)?.base64EncodedString()
+    }
+
+    private func snapshotCurrentFramePayload() async -> (b64: String, width: Int, height: Int, outside: Bool)? {
+        guard let frame = frameModel?.latestFrame,
+              frame.metadata.orientation == .portrait else { return nil }
+        let targetW = cursor.width
+        let targetH = cursor.height
+        let outside = leftApp
+        let cg = frame.image
+        guard let b64 = await Task.detached(priority: .userInitiated, operation: {
+            Self.encodeFrameJPEG(cg, targetWidth: targetW, targetHeight: targetH)
+        }).value else { return nil }
+        sentVideoFrames += 1
+        return (b64, targetW, targetH, outside)
+    }
+
+    private func beginTurn(goal: String) async {
+        guard streaming, !turnBusy, pendingConfirmation == nil else { return }
+        guard let snap = await snapshotCurrentFramePayload() else {
+            display(SessionNote(.help, "Hold your iPhone upright and wait for screen capture."))
+            return
+        }
+        turnBusy = true
+        refreshSpeechGate()
+        message = "“\(goal)”"
+        do {
+            try await sendJSON([
+                "type": "turn.start",
+                "turn_id": UUID().uuidString,
+                "goal": goal,
+                "outside": snap.outside,
+                "width": snap.width,
+                "height": snap.height,
+                "mime_type": "image/jpeg",
+                "image": snap.b64,
+            ])
+        } catch {
+            turnBusy = false
+            refreshSpeechGate()
+            stop("Lost connection to Antigravity bridge server.", .channelClosed)
+        }
     }
 
     private func connect(_ model: ProbeModel, _ account: GlideAccount) async throws {
-        try Self.activateAudio()
-        let config = RTCConfiguration()
-        config.sdpSemantics = .unifiedPlan
-        _ = Self.ssl
-        let io = SkydiveAudio()
-        capture = io
-        let factory = RTCPeerConnectionFactory(encoderFactory:RTCDefaultVideoEncoderFactory(),
-            decoderFactory:RTCDefaultVideoDecoderFactory(),audioDevice:io)
-        callFactory = factory
-        let constraints = RTCMediaConstraints(mandatoryConstraints:nil,optionalConstraints:nil)
-        guard let pc = factory.peerConnection(with:config,constraints:constraints,delegate:nil) else {
-            throw GlideError("WebRTC could not start.")
+        let (wsRequest, chosenModel) = try account.liveWebSocketRequest()
+        let ws = wsSession.webSocketTask(with: wsRequest)
+        socket = ws
+        ws.resume()
+
+        let linksEnabled = !UserDefaults.standard.bool(forKey: "launch.disabled") && skydive_launch_available()
+        let alarmEnabled = linksEnabled && UserDefaults.standard.bool(forKey: "launch.alarmRoutine")
+
+        try await sendJSON([
+            "type": "session.start",
+            "model": chosenModel,
+            "quick_launch": linksEnabled,
+            "alarm_shortcut": alarmEnabled,
+        ])
+
+        let readyMsg = try await ws.receive()
+        try Task.checkCancellation()
+        guard case .string(let readyText) = readyMsg,
+              let readyData = readyText.data(using: .utf8),
+              let readyJSON = try? JSONSerialization.jsonObject(with: readyData) as? [String: Any] else {
+            throw GlideError("Invalid handshake from Antigravity server.")
         }
-        peer = pc
-        let mic = factory.audioTrack(withTrackId:"mic")
-        let source = factory.videoSource(forScreenCast:true)
-        let capturer = RTCVideoCapturer(delegate:source)
-        let video = factory.videoTrack(with:source,trackId:"screen")
-        let send = RTCRtpTransceiverInit()
-        send.direction = .sendOnly
-        mic.isEnabled = false
-        microphone = mic
-        guard pc.add(mic,streamIds:["glide"]) != nil else { throw GlideError("Microphone track unavailable.") }
-        guard let screen = pc.addTransceiver(with:video,init:send) else { throw GlideError("Screen track unavailable.") }
-        let dc = RTCDataChannelConfiguration()
-        dc.isNegotiated = true; dc.channelId = 0; dc.isOrdered = true
-        guard let data = pc.dataChannel(forLabel:"",configuration:dc) else { throw GlideError("No command channel.") }
-        let listener = Events()
-        events = listener; channel = data; data.delegate = listener
-        let offer = try await pc.offer(for:constraints)
-        try Task.checkCancellation()
-        try await pc.setLocalDescription(offer)
-        for _ in 0..<150 where pc.iceGatheringState != .complete { try await Task.sleep(for:.milliseconds(20)) }
-        try Task.checkCancellation()
-        let answer = try await account.answer(pc.localDescription?.sdp ?? offer.sdp,width:cursor.width,height:cursor.height,pairedLaunchAvailable:skydive_launch_available())
-        try Task.checkCancellation()
-        try await pc.setRemoteDescription(RTCSessionDescription(type:.answer,sdp:answer))
-        for _ in 0..<750 where data.readyState != .open { try await Task.sleep(for:.milliseconds(20)) }
-        try Task.checkCancellation()
-        guard data.readyState == .open else { throw GlideError("Could not open Skydive’s command channel.") }
-        let parameters = screen.sender.parameters
-        parameters.degradationPreference = NSNumber(value:RTCDegradationPreference.maintainResolution.rawValue)
-        screen.sender.parameters = parameters
+        if readyJSON["type"] as? String == "error" {
+            let detail = (readyJSON["error"] as? [String: Any])?["message"] as? String
+            throw GlideError(detail ?? "Antigravity server rejected the session.")
+        }
+        guard readyJSON["type"] as? String == "session.ready" else {
+            throw GlideError("Antigravity server did not complete session handshake.")
+        }
+
         activity.setBackgrounded(leftApp)
         activity.start()
         diagnostics.connected()
         connected = true
         resume(model)
         try Task.checkCancellation()
-        let renderer = SkydiveRenderer(width:cursor.width,height:cursor.height)
-        let (signals,signal) = AsyncStream<Void>.makeStream(bufferingPolicy:.bufferingNewest(1))
+
+        let renderer = SkydiveRenderer(width: cursor.width, height: cursor.height)
+        let (signals, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         model.liveFrameSignal = signal
-        // Also check for disconnection or a stalled stream without new frames.
-        // Wake faster while waiting for a post-action screenshot so responses arrive sooner.
+
         heartbeat = Task { [weak self] in
             while !Task.isCancelled {
                 signal.yield(())
                 let fast = self.map { $0.feedback.pending != nil || Date() <= $0.shareAfter } ?? false
-                do { try await Task.sleep(for:fast ? .milliseconds(50) : .milliseconds(150),clock:.continuous) } catch { return }
+                do { try await Task.sleep(for: fast ? .milliseconds(50) : .milliseconds(150), clock: .continuous) } catch { return }
             }
         }
-        pump = Task {
+
+        pump = Task { [weak self] in
             var processed = Date.distantPast
             var pacing = ScreenPacing()
             var wait = ControlWait()
             for await _ in signals {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, let self else { return }
                 let frame = model.latestFrame
+                let channelOpen = self.socket != nil
                 let state = GlideControlState.evaluate(
-                    sameDevice: device != nil && model.session?.id == device?.id,
-                    channelOpen: data.readyState == .open,
-                    background: streaming && leftApp == model.backgrounded && Date() > shareAfter,
+                    sameDevice: self.device != nil && model.session?.id == self.device?.id,
+                    channelOpen: channelOpen,
+                    background: self.streaming && self.leftApp == model.backgrounded && Date() > self.shareAfter,
                     inputReady: model.inputReady,
-                    freshFrame: frame.map { valid($0) && $0.metadata.receivedAt > shareAfter } ?? false)
-                if streaming && leftApp == model.backgrounded && Date() > shareAfter {
+                    freshFrame: frame.map { self.valid($0) && $0.metadata.receivedAt > self.shareAfter } ?? false
+                )
+                if self.streaming && self.leftApp == model.backgrounded && Date() > self.shareAfter {
                     let reason: ControlIssue?
-                    if quietInput { reason = .silent }
-                    else if checking { reason = .safety }
+                    if self.pendingConfirmation != nil { reason = .confirmation }
+                    else if self.checking { reason = .safety }
                     else if let frame, frame.metadata.orientation != .portrait { reason = .orientation }
                     else if !model.inputReady { reason = .touch }
                     else if state == .paused { reason = .screen }
                     else { reason = nil }
-                    let currentIssue = wait.update(reason,now:ProcessInfo.processInfo.systemUptime)
-                    if currentIssue != issue { issue = currentIssue }
-                } else { wait = ControlWait() }
-                // App transitions and the deliberate post-input hold aren't capture stalls.
-                diagnostics.tick(unavailable:state == .paused && streaming && Date() > shareAfter &&
-                                 leftApp == model.backgrounded && (frame == nil || frame.map(valid) == false))
+                    let currentIssue = wait.update(reason, now: ProcessInfo.processInfo.systemUptime)
+                    if currentIssue != self.issue { self.issue = currentIssue }
+                } else {
+                    wait = ControlWait()
+                }
+
+                self.diagnostics.tick(
+                    unavailable: state == .paused && self.streaming && Date() > self.shareAfter &&
+                        self.leftApp == model.backgrounded && (frame == nil || frame.map(self.valid) == false)
+                )
+
                 switch state {
                 case .disconnected:
-                    stop(data.readyState == .open ? "Phone control disconnected." : "Live channel closed.",
-                         data.readyState == .open ? .phoneDisconnected : .channelClosed)
+                    self.stop(
+                        channelOpen ? "Phone control disconnected." : "Antigravity bridge closed.",
+                        channelOpen ? .phoneDisconnected : .channelClosed
+                    )
                     return
                 case .paused:
-                    // A late frame must not erase the cursor between down and up.
                     if !model.inputReady || (frame != nil && frame?.metadata.orientation != .portrait) {
-                        cancelContact()
-                        if frameTime != .distantPast {
-                            transition = UUID()
-                            frameGate.signal()
-                            cursor = GlideCursor(width:cursor.width,height:cursor.height)
+                        self.cancelContact()
+                        if self.frameTime != .distantPast {
+                            self.transition = UUID()
+                            self.frameGate.signal()
+                            self.cursor = GlideCursor(width: self.cursor.width, height: self.cursor.height)
                         }
                     }
-                    frameTime = .distantPast
+                    self.frameTime = .distantPast
                 case .ready:
                     guard let f = frame, f.metadata.receivedAt > processed else { continue }
                     let stamp = f.metadata.receivedAt
                     let prior = model.previousFrameTime
-                    guard !scrollInFlight, feedback.canSample(previous:prior,frame:stamp) else { continue }
-                    let urgent = feedback.pending != nil || touching || frameTime <= max(lastAction,shareAfter)
-                    guard pacing.shouldRender(stamp,urgent:urgent) else { continue }
+                    guard !self.scrollInFlight, self.feedback.canSample(previous: prior, frame: stamp) else { continue }
+                    let urgent = self.feedback.pending != nil || self.touching || self.frameTime <= max(self.lastAction, self.shareAfter)
+                    guard pacing.shouldRender(stamp, urgent: urgent) else { continue }
                     let started = ProcessInfo.processInfo.systemUptime
-                    let before = transition
-                    // Always submit the first new frame after input, during a drag,
-                    // or after one second of an unchanged screen.
-                    let compare = feedback.pending == nil && !touching && frameTime > max(lastAction,shareAfter)
-                        && stamp.timeIntervalSince(frameTime) < 1
-                    let pending = feedback.pending
-                    let scroll = feedback.vertical ? pending : nil
-                    let result = await renderer.prepare(f.image,time:stamp,compareWith:compare ? frameTime : nil,
-                                                        scrollEnded:scroll,tapTarget:feedback.target,reference:frameTime)
-                    guard !Task.isCancelled, before == transition, streaming,
-                          leftApp == model.backgrounded, stamp > shareAfter,
-                          model.inputReady, model.session?.id == device?.id,
-                          data.readyState == .open, valid(f), model.latestFrame.map(valid) == true else { continue }
-                    guard !scrollInFlight, pending == feedback.pending, let result, feedback.ready(previous:prior,frame:stamp,switchChanged:result.switchChanged) else { continue }
-                    pacing.rendered(duplicate:result.duplicate)
+                    let before = self.transition
+                    let compare = self.feedback.pending == nil && !self.touching &&
+                        self.frameTime > max(self.lastAction, self.shareAfter) &&
+                        stamp.timeIntervalSince(self.frameTime) < 1
+                    let pending = self.feedback.pending
+                    let scroll = self.feedback.vertical ? pending : nil
+                    let result = await renderer.prepare(
+                        f.image,
+                        time: stamp,
+                        compareWith: compare ? self.frameTime : nil,
+                        scrollEnded: scroll,
+                        tapTarget: self.feedback.target,
+                        reference: self.frameTime
+                    )
+                    guard !Task.isCancelled, before == self.transition, self.streaming,
+                          self.leftApp == model.backgrounded, stamp > self.shareAfter,
+                          model.inputReady, model.session?.id == self.device?.id,
+                          self.socket != nil, self.valid(f), model.latestFrame.map(self.valid) == true else { continue }
+                    guard !self.scrollInFlight, pending == self.feedback.pending, let result,
+                          self.feedback.ready(previous: prior, frame: stamp, switchChanged: result.switchChanged) else { continue }
+                    pacing.rendered(duplicate: result.duplicate)
                     if result.moving {
                         processed = stamp
-                        diagnostics.render(since:started,skipped:true,moving:true)
+                        self.diagnostics.render(since: started, skipped: true, moving: true)
                         continue
                     }
-                    if result.duplicate && frameTime > lastAction && !touching {
+                    if result.duplicate && self.frameTime > self.lastAction && !self.touching {
                         processed = stamp
-                        diagnostics.render(since:started,skipped:true)
+                        self.diagnostics.render(since: started, skipped: true)
                         continue
                     }
-                    let pixel = result.buffer
                     processed = stamp
-                    diagnostics.render(since:started,skipped:false,settleLimit:result.settleLimitReached)
-                    let rtc = RTCVideoFrame(buffer:RTCCVPixelBuffer(pixelBuffer:pixel),rotation:._0,
-                        timeStampNs:Int64(ProcessInfo.processInfo.systemUptime*1e9))
-                    source.capturer(capturer,didCapture:rtc)
-                    if let lift = feedback.pending {
-                        if feedback.tap { diagnostics.tapFrame(delay:Date().timeIntervalSince(lift)) }
-                        else { diagnostics.navigationFrame(delay:Date().timeIntervalSince(lift)) }
-                        feedback.published(at:ProcessInfo.processInfo.systemUptime)
+                    self.diagnostics.render(since: started, skipped: false, settleLimit: result.settleLimitReached)
+                    if let lift = self.feedback.pending {
+                        if self.feedback.tap { self.diagnostics.tapFrame(delay: Date().timeIntervalSince(lift)) }
+                        else { self.diagnostics.navigationFrame(delay: Date().timeIntervalSince(lift)) }
+                        self.feedback.published(at: ProcessInfo.processInfo.systemUptime)
                     }
-                    frameTime = stamp
-                    frameGate.signal()
-                    diagnostics.frame(age:-frameTime.timeIntervalSinceNow)
+                    self.frameTime = stamp
+                    self.frameGate.signal()
+                    self.diagnostics.frame(age: -self.frameTime.timeIntervalSinceNow)
                 }
             }
         }
-        feedbackPump = Task(priority:.userInitiated) { [weak self] in
-            for await item in listener.feedbackStream {
-                guard !Task.isCancelled, let self else { return }
-                self.receiveFastFeedback(item.feedback,arrival:item.arrival)
+
+        while !Task.isCancelled {
+            let incoming: URLSessionWebSocketTask.Message
+            do {
+                incoming = try await ws.receive()
+            } catch {
+                break
             }
-        }
-        for await bytes in listener.stream {
-            try Task.checkCancellation()
-            try await receive(bytes.data,model,arrival:bytes.arrival)
+            let arrival = ProcessInfo.processInfo.systemUptime
+            switch incoming {
+            case .string(let text):
+                if let data = text.data(using: .utf8) {
+                    try await receive(data, model, arrival: arrival)
+                }
+            case .data(let data):
+                try await receive(data, model, arrival: arrival)
+            @unknown default:
+                break
+            }
         }
         try Task.checkCancellation()
-        stop("Channel closed.", .channelClosed)
-    }
-
-    private func receiveFastFeedback(_ feedback: FastFeedback, arrival: Double) {
-        guard active else { return }
-        switch feedback {
-        case .ignore: return
-        case .label(let progress):
-            if !checking, arrival >= acceptingNotesSince { display(progress,arrival:arrival) }
-        case .inkBatch(let commands):
-            diagnostics.batch()
-            var results = [[String:Any]]()
-            var batchReply: SessionNote?
-            func flushReply() {
-                guard let reply = batchReply else { return }
-                batchReply = nil
-                display(reply,arrival:arrival)
-                ReplyInbox.shared.receive(SavedReply(id:UUID(),date:Date(),note:reply))
-            }
-            defer { flushReply() }
-            let allowed = streaming && arrival >= acceptingNotesSince
-            for (index,cmd) in commands.enumerated() {
-                if let result = receipts[cmd.id] { results.append(result); continue }
-                let began = ProcessInfo.processInfo.systemUptime
-                let handled = allowed && (cmd.note != nil || cmd.isClear)
-                if handled {
-                    if let reply = cmd.note {
-                        if reply.kind == .done {
-                            // Suppress routine action confirmations; acknowledge silently.
-                        } else {
-                            if let prior = batchReply, reply.kind == .reply {
-                                batchReply = prior.appending(reply)
-                            } else {
-                                flushReply()
-                                batchReply = reply
-                            }
-                            if !ReplyPipeline.nextInkCommandCoalesces(in:commands,after:index,receipts:receipts,allowed:allowed) {
-                                flushReply()
-                            }
-                        }
-                    } else if ReplyPipeline.shouldClearNote(note) {
-                        display(nil)
-                    }
-                }
-                if !handled { diagnostics.record(.feedback,allowed ? .unsupported : .paused,since:began,arrival:arrival) }
-                var result: [String:Any] = ["command_id":cmd.id,"status":handled ? "succeeded" : "failed",
-                    "timestamp":Int((ProcessInfo.processInfo.systemUptime-origin)*1e6)]
-                if !handled { result["code"] = "execution_failed" }
-                receipts[cmd.id] = result
-                results.append(result)
-            }
-            flushReply()
-            if !results.isEmpty {
-                do {
-                    let replyID = UUID().uuidString
-                    let reply: [String:Any] = ["type":"computer.command.results","event_id":replyID,"results":results,"held_modifiers":[String]()]
-                    let buffer = RTCDataBuffer(data:try JSONSerialization.data(withJSONObject:reply),isBinary:false)
-                    let sent = ProcessInfo.processInfo.systemUptime
-                    guard channel?.sendData(buffer) == true else {
-                        stop("Could not acknowledge command.", .replyFailed)
-                        return
-                    }
-                    diagnostics.sentReply(id:replyID,at:sent)
-                } catch {
-                    stop("Could not acknowledge command.", .replyFailed)
-                }
-            }
-        }
+        stop("Connection to Antigravity bridge closed.", .channelClosed)
     }
 
     private func valid(_ f: RemoteDisplayFrame) -> Bool {
         f.metadata.orientation == .portrait && f.image.width == Int(originalSize.width) &&
-        f.image.height == Int(originalSize.height) && (0...1.5).contains(-f.metadata.receivedAt.timeIntervalSinceNow)
+            f.image.height == Int(originalSize.height) && (0...1.5).contains(-f.metadata.receivedAt.timeIntervalSinceNow)
     }
 
     private func receive(_ bytes: Data, _ model: ProbeModel, arrival: Double) async throws {
         failure = .invalidEvent
-        guard let event = try JSONSerialization.jsonObject(with:bytes) as? [String:Any] else { return }
+        guard let event = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { return }
         if let progress = SessionNote.label(event) {
-            if !checking, arrival >= acceptingNotesSince { display(progress,arrival:arrival) }
+            if !checking, arrival >= acceptingNotesSince { display(progress, arrival: arrival) }
             return
         }
         switch event["type"] as? String {
-        case "computer.safety.started": cancelContact(); checking = true; return
-        case "computer.safety.finished":
-            guard event["outcome"] as? String != "blocked" else { failure = .safetyBlocked; throw GlideError("OpenAI blocked the action.") }
-            checking = false; return
+        case "computer.turn.completed":
+            turnBusy = false
+            refreshSpeechGate()
+            if note == nil || note?.kind == .progress {
+                display(nil)
+                message = pushToTalkMode ? "Tap Speak or type your next request." : "What would you like to do?"
+            }
+            return
+        case "computer.confirm_request":
+            let confirmID = (event["confirm_id"] as? String) ?? UUID().uuidString
+            let summary = (event["summary"] as? String) ?? "Confirm requested action"
+            let reason = (event["reason"] as? String) ?? "This action requires your approval before continuing."
+            pendingConfirmation = PendingActionConfirmation(
+                id: confirmID,
+                summary: summary,
+                reason: reason,
+                isLocalIntercept: false
+            )
+            issue = .confirmation
+            refreshSpeechGate()
+            if let alertNote = SessionNote(.help, "Confirm in Skydive: \(summary)") {
+                display(alertNote, arrival: arrival, speakAloud: true)
+            }
+            return
         case "error":
-            diagnostics.serviceError(event,arrival:arrival)
-            failure = .serviceError
-            throw GlideError("The service returned an error. Check the last action before starting again.")
+            diagnostics.serviceError(event, arrival: arrival)
+            turnBusy = false
+            refreshSpeechGate()
+            let errDetail = ((event["error"] as? [String: Any])?["message"] as? String)
+                ?? "Antigravity bridge returned an error."
+            display(SessionNote(.help, errDetail), arrival: arrival)
+            return
         case "session.closed":
             failure = .serviceEnded
-            throw GlideError("Skydive ended the session.")
-        case "computer.commands": diagnostics.batch()
-        default: return
+            throw GlideError("Antigravity bridge ended the session.")
+        case "computer.commands":
+            diagnostics.batch()
+        default:
+            return
         }
-        var results = [[String:Any]]()
-        let updates = (event["updates"] as? [[String:Any]] ?? []).filter { $0["op"] as? String == "ready" }
+
+        let updates = (event["updates"] as? [[String: Any]] ?? []).filter { $0["op"] as? String == "ready" }
+        var actionCommandIDs = [String]()
         var batchReply: SessionNote?
+
         func flushReply() {
             guard let reply = batchReply else { return }
             batchReply = nil
-            display(reply,arrival:arrival)
-            ReplyInbox.shared.receive(SavedReply(id:UUID(),date:Date(),note:reply))
+            let shouldSpeak = reply.kind == .reply || reply.kind == .help
+            display(reply, arrival: arrival, speakAloud: shouldSpeak)
+            ReplyInbox.shared.receive(SavedReply(id: UUID(), date: Date(), note: reply))
         }
         defer { flushReply() }
-        for (index,item) in updates.enumerated() {
+
+        for (index, item) in updates.enumerated() {
             try Task.checkCancellation()
             guard let id = item["command_id"] as? String, !id.isEmpty,
-                  let body = item["command"] as? [String:Any] else { throw GlideError("Invalid command.") }
-            if let result = receipts[id] { results.append(result); continue }
+                  let body = item["command"] as? [String: Any] else { throw GlideError("Invalid command.") }
+            if receipts[id] != nil { continue }
             let kind = body["type"] as? String
             if kind != "computer.ink" { flushReply() }
             let began = ProcessInfo.processInfo.systemUptime
             let launch = QuickLaunch.parse(body)
             let actionKind: GlideReport.Kind
             if let launch { actionKind = launch == .routine ? .shortcut : .launch }
-            else { actionKind = GlideCursor.requestsHome(body) ? .home : .init(command:kind) }
-            // Text replies never enter the touch or keyboard decoder.
+            else { actionKind = GlideCursor.requestsHome(body) ? .home : .init(command: kind) }
+
             if kind == "computer.ink" || kind == "computer.annotations.clear" {
                 let reply = SessionNote.ink(body)
                 let allowed = streaming && arrival >= acceptingNotesSince
@@ -785,7 +837,8 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                 if handled {
                     if let reply {
                         if reply.kind == .done {
-                            // Suppress routine action confirmations; acknowledge silently.
+                            message = reply.text
+                            speech.speak(reply.text)
                         } else {
                             if let prior = batchReply, reply.kind == .reply {
                                 batchReply = prior.appending(reply)
@@ -793,28 +846,41 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                                 flushReply()
                                 batchReply = reply
                             }
-                            if !ReplyPipeline.nextInkCoalesces(in:updates,after:index,receipts:receipts,allowed:allowed) {
+                            if !ReplyPipeline.nextInkCoalesces(in: updates, after: index, receipts: receipts, allowed: allowed) {
                                 flushReply()
                             }
                         }
-                    } else if ReplyPipeline.shouldClearNote(note) { display(nil) }
+                    } else if ReplyPipeline.shouldClearNote(note) {
+                        display(nil)
+                    }
                 }
-                if !handled { diagnostics.record(.feedback,allowed ? .unsupported : .paused,since:began,arrival:arrival) }
-                var result: [String:Any] = ["command_id":id,"status":handled ? "succeeded" : "failed",
-                    "timestamp":Int((ProcessInfo.processInfo.systemUptime-origin)*1e6)]
-                if !handled { result["code"] = "execution_failed" }
-                receipts[id] = result
-                results.append(result)
+                if !handled { diagnostics.record(.feedback, allowed ? .unsupported : .paused, since: began, arrival: arrival) }
+                receipts[id] = ["command_id": id, "status": handled ? "succeeded" : "failed"]
                 continue
             }
-            if kind == "computer.confirm" {
-                diagnostics.record(actionKind,.ended,since:began)
-                failure = .confirmation
-                throw GlideError("Stopped for a request requiring confirmation.") }
+
             if kind == "computer.hangup" {
-                diagnostics.record(actionKind,.ended,since:began)
-                stop("Voice assistant ended the call.", .hangup); return
+                diagnostics.record(actionKind, .ended, since: began)
+                stop("Voice assistant ended the session.", .hangup)
+                return
             }
+
+            if kind == "computer.confirm" {
+                let approved = await requestLocalConfirmation(
+                    id: id,
+                    summary: "Model requested confirmation",
+                    reason: "Review the current iPhone screen before proceeding."
+                )
+                if !approved {
+                    diagnostics.record(actionKind, .safetyCheck, since: began)
+                    turnBusy = false
+                    refreshSpeechGate()
+                    try? await sendJSON(["type": "turn.cancel"])
+                    return
+                }
+                continue
+            }
+
             var linkPath: GlideReport.LinkPath?
             var pickupMs: Int?
             var serviceMs: Int?
@@ -824,90 +890,64 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             var tapped = false
             var navigated = false
             var verticalScroll = false
-            var issue: GlideReport.Result = .paused
+            var cmdIssue: GlideReport.Result = .paused
             let before = inputs
-            var receipt: [String:Any] = ["command_id":id,"status":"succeeded"]
+            var receipt: [String: Any] = ["command_id": id, "status": "succeeded"]
+
             do {
                 let current = transition
                 guard streaming, leftApp == model.backgrounded,
-                      launch != nil || GlideCursor.permitsCommand(body, outsideApp:leftApp) else { throw GlideError("Screen control paused.") }
-                guard feedback.accepts(arrival:arrival,kind:kind) else {
-                    issue = .oldView
+                      launch != nil || GlideCursor.permitsCommand(body, outsideApp: leftApp) else {
+                    throw GlideError("Screen control paused.")
+                }
+                guard feedback.accepts(arrival: arrival, kind: kind) else {
+                    cmdIssue = .oldView
                     throw GlideError("Waiting for a command based on the new screen.")
                 }
-                // The server can batch a tap and subsequent typing. Give the next
-                // frame time to arrive instead of rejecting all but the first input.
-                let until = ContinuousClock.now.advanced(by:.milliseconds(1200))
-                try await frameGate.wait(until:until) {
-                    frameTime <= max(lastAction,shareAfter) && transition == current
+
+                let until = ContinuousClock.now.advanced(by: .milliseconds(1200))
+                try await frameGate.wait(until: until) {
+                    frameTime <= max(lastAction, shareAfter) && transition == current
                 }
-                diagnostics.frameWait(since:began)
-                issue = transition != current ? .screenChanged : (!model.inputReady ? .inputUnavailable : .frameTimeout)
+                diagnostics.frameWait(since: began)
+                cmdIssue = transition != current ? .screenChanged : (!model.inputReady ? .inputUnavailable : .frameTimeout)
                 guard transition == current, streaming, leftApp == model.backgrounded,
-                      frameTime > max(lastAction,shareAfter) else { throw GlideError("Screen changed.") }
-                issue = actionKind == .unknown ? .unsupported : .invalidAction
-                let verticalDrag = cursor.isVerticalDrag
+                      frameTime > max(lastAction, shareAfter) else { throw GlideError("Screen changed.") }
+                cmdIssue = actionKind == .unknown ? .unsupported : .invalidAction
+
                 if kind == "computer.wait" || kind == "computer.sleep" {
                     let seconds = (body["duration"] ?? body["seconds"]) as? Double ?? ((body["ms"] as? Double ?? 250) / 1000)
-                    try await Task.sleep(for:.seconds(min(2,max(0,seconds))))
+                    try await Task.sleep(for: .seconds(min(2, max(0, seconds))))
                 } else if kind == "computer.inspect" {
-                    // Frames are sent continuously by the capture task.
-                } else if let events = try cursor.contact(body) {
-                    issue = checking ? .safetyCheck : .inputUnavailable
-                    guard !checking, leftApp, model.backgrounded, let device, model.inputReady,
-                          model.session?.id == device.id, model.latestFrame.map(valid) == true else {
-                        throw GlideError("Touch unavailable.")
-                    }
-                    issue = .deliveryFailed
-                    if !touching {
-                        contactStart = began
-                        lastMovement = 0
-                    }
-                    // Let vertical lists stop under the finger. Keep paging
-                    // gestures quick and retain the longer icon drop hold.
-                    let longPress = began-contactStart >= 0.5
-                    if kind == "computer.release", lastMovement > 0, longPress || verticalDrag {
-                        let remaining = (longPress ? 0.16 : 0.12) - (began-lastMovement)
-                        if remaining > 0 { try await Task.sleep(for:.seconds(remaining)) }
-                        guard transition == current, touching else { throw GlideError("Drag cancelled.") }
-                    }
-                    touching = true
-                    resetTouchTimeout()
-                    let motionStart = ContinuousClock.now
-                    for (i,event) in events.enumerated() {
-                        // Schedule against the start of this segment so transport
-                        // delays do not compound with an extra delay at every point.
-                        if i > 0 {
-                            try await Task.sleep(until:motionStart.advanced(by:.milliseconds(i*22)),clock:.continuous)
-                        }
-                        try Task.checkCancellation()
-                        guard transition == current, streaming, leftApp, model.backgrounded, model.inputReady,
-                              model.session?.id == device.id else { throw GlideError("Touch interrupted.") }
-                        try await device.command(CellUseRuntime.nativeCommand(event,width:Int(originalSize.width),height:Int(originalSize.height)))
-                    }
-                    try Task.checkCancellation()
-                    guard transition == current else { throw GlideError("Touch interrupted.") }
-                    inputs += 1
-                    if kind == "computer.move" { lastMovement = ProcessInfo.processInfo.systemUptime }
-                    if kind == "computer.release" {
-                        navigated = true
-                        verticalScroll = verticalDrag
-                        touching = false
-                        contactTimeout?.cancel()
-                        lastAction = Date()
-                    }
+                    // Handled via post-command frame snapshot.
                 } else if let launch {
-                    issue = checking ? .safetyCheck : .inputUnavailable
+                    if launch == .routine {
+                        let approved = await requestLocalConfirmation(
+                            id: id,
+                            summary: "Run 'Skydive Alarms' Apple Shortcut",
+                            reason: "Apple Shortcuts execute outside Skydive with full Shortcut permissions."
+                        )
+                        if !approved {
+                            cmdIssue = .safetyCheck
+                            turnBusy = false
+                            refreshSpeechGate()
+                            try? await sendJSON(["type": "turn.cancel"])
+                            throw GlideError("Shortcut cancelled by user.")
+                        }
+                    }
+                    cmdIssue = checking ? .safetyCheck : .inputUnavailable
                     guard !checking, !touching, cursor.dragStart == nil, model.inputReady,
                           let device, model.session?.id == device.id, model.latestFrame.map(valid) == true,
-                          Date().timeIntervalSince(frameTime) < 1.5,
-                          launch.permitted(disabled:UserDefaults.standard.bool(forKey:"launch.disabled"),
-                              routineEnabled:UserDefaults.standard.bool(forKey:"launch.alarmRoutine"),
-                              outside:leftApp,attempted:failedLaunches) else { throw GlideError("Launch unavailable.") }
-                    // An open callback acknowledges the handoff only. Require a fresh
-                    // view before accepting another command, even across scene changes.
+                          Date().timeIntervalSince(frameTime) < 2.0,
+                          launch.permitted(
+                              disabled: UserDefaults.standard.bool(forKey: "launch.disabled"),
+                              routineEnabled: UserDefaults.standard.bool(forKey: "launch.alarmRoutine"),
+                              outside: leftApp,
+                              attempted: failedLaunches
+                          ) else { throw GlideError("Launch unavailable.") }
+
                     let sessionID = generation
-                    let (opened,path) = try await launcher.openApp(launch) {
+                    let (opened, path) = try await launcher.openApp(launch) {
                         streaming && !checking && generation == sessionID && model.session?.id == device.id
                     }
                     linkPath = path
@@ -916,28 +956,25 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     try Task.checkCancellation()
                     guard sessionID == generation, streaming else { throw GlideError("Session changed.") }
                     if path.blocksRepeat || launch == .routine { failedLaunches.insert(launch) }
-                    issue = .deliveryFailed
+                    cmdIssue = .deliveryFailed
                     guard opened || path.needsVerification else { throw GlideError("Use visual navigation.") }
-                    // A timed-out request may still have foregrounded the app.
-                    // Keep the navigation fence until a post-launch image is sent.
                     if opened { inputs += 1 }
                     else {
                         unconfirmed = true
                         failedInputs += 1
                         receipt["status"] = "failed"
-                        receipt["code"] = "execution_failed"
                     }
                     navigated = true
                     lastAction = Date()
                     shareAfter = lastAction.addingTimeInterval(0.35)
                     frameTime = .distantPast
                 } else if GlideCursor.requestsHome(body) {
-                    issue = checking ? .safetyCheck : .inputUnavailable
+                    cmdIssue = checking ? .safetyCheck : .inputUnavailable
                     guard !checking, let device, model.session?.id == device.id, model.inputReady,
                           frameTime > lastAction,
-                          Date().timeIntervalSince(frameTime) < 1.5, model.latestFrame.map(valid) == true
+                          Date().timeIntervalSince(frameTime) < 2.0, model.latestFrame.map(valid) == true
                     else { throw GlideError("Home unavailable.") }
-                    issue = .deliveryFailed
+                    cmdIssue = .deliveryFailed
                     try await device.command(.buttonTap(.home))
                     try Task.checkCancellation()
                     inputs += 1
@@ -945,42 +982,87 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     navigated = true
                     shareAfter = lastAction.addingTimeInterval(0.35)
                     frameTime = .distantPast
-                    cursor = GlideCursor(width:cursor.width,height:cursor.height)
+                    cursor = GlideCursor(width: cursor.width, height: cursor.height)
                 } else if let action = try cursor.decode(body) {
-                    issue = checking ? .safetyCheck : .inputUnavailable
+                    // Independent on-device deterministic safety gate before HID delivery!
+                    if case let .tap(nx, ny) = action, let cg = model.latestFrame?.image {
+                        checking = true
+                        let tapRisk = await ClientSafetyGate.inspectTap(image: cg, normalizedX: nx, normalizedY: ny)
+                        checking = false
+                        if let tapRisk {
+                            let approved = await requestLocalConfirmation(
+                                id: id,
+                                summary: "Tap at (\(Int((nx * Double(cursor.width)).rounded())), \(Int((ny * Double(cursor.height)).rounded())))",
+                                reason: tapRisk
+                            )
+                            if !approved {
+                                cmdIssue = .safetyCheck
+                                turnBusy = false
+                                refreshSpeechGate()
+                                try? await sendJSON(["type": "turn.cancel"])
+                                throw GlideError("Tap cancelled by user.")
+                            }
+                        }
+                    } else if case let .typeText(typed) = action,
+                              let textRisk = ClientSafetyGate.inspectTypedText(typed) {
+                        let approved = await requestLocalConfirmation(
+                            id: id,
+                            summary: "Type sensitive text",
+                            reason: textRisk
+                        )
+                        if !approved {
+                            cmdIssue = .safetyCheck
+                            turnBusy = false
+                            refreshSpeechGate()
+                            try? await sendJSON(["type": "turn.cancel"])
+                            throw GlideError("Typing cancelled by user.")
+                        }
+                    }
+
+                    cmdIssue = checking ? .safetyCheck : .inputUnavailable
                     guard !checking, let device, frameTime > lastAction else { throw GlideError("Input unavailable.") }
-                    if case let .tap(x,y) = action { tapped = true; tapPoint = CGPoint(x:x,y:y) }
+                    if case let .tap(x, y) = action { tapped = true; tapPoint = CGPoint(x: x, y: y) }
                     let size = originalSize
-                    issue = .deliveryFailed
-                    if case let .swipe(x,y,endX,endY,_) = action {
+                    cmdIssue = .deliveryFailed
+                    if case let .swipe(x, y, endX, endY, _) = action {
                         navigated = true
                         if kind == "computer.scroll" {
-                            let distance = abs(endY-y)
-                            if abs(endX-x) > distance { scrollStep = .horizontal }
+                            let distance = abs(endY - y)
+                            if abs(endX - x) > distance { scrollStep = .horizontal }
                             else if distance < 0.15 { scrollStep = endY < y ? .fineDown : .fineUp }
                             else if distance < 0.4 { scrollStep = endY < y ? .normalDown : .normalUp }
                             else { scrollStep = endY < y ? .largeDown : .largeUp }
                         }
-                        verticalScroll = kind != "computer.hotkey" && abs(endY-y) > abs(endX-x)
+                        verticalScroll = kind != "computer.hotkey" && abs(endY - y) > abs(endX - x)
                     }
-                    // Never send the model a partial scroll as the next actionable view.
                     scrollInFlight = kind == "computer.scroll"
                     defer { scrollInFlight = false }
                     let pace = navigated ? 1.0 : 0.65
-                    try await PhoneInputDelivery.deliver(action,settleVertical:kind != "computer.hotkey",contextIsValid:{
-                        self.transition == current && self.streaming && self.leftApp && model.backgrounded && model.inputReady &&
-                        model.session?.id == device.id && Date().timeIntervalSince(self.frameTime) < 1.5 &&
-                        model.latestFrame.map(self.valid) == true
-                    },send:{ event in
-                        try await device.command(CellUseRuntime.nativeCommand(event,width:Int(size.width),height:Int(size.height)))
-                    },sleep:{ delay in try await Task.sleep(for:.seconds(delay * pace)) })
+                    try await PhoneInputDelivery.deliver(
+                        action,
+                        settleVertical: kind != "computer.hotkey",
+                        contextIsValid: {
+                            self.transition == current && self.streaming && self.leftApp &&
+                                model.backgrounded && model.inputReady &&
+                                model.session?.id == device.id && Date().timeIntervalSince(self.frameTime) < 2.5 &&
+                                model.latestFrame.map(self.valid) == true
+                        },
+                        send: { event in
+                            try await device.command(CellUseRuntime.nativeCommand(event, width: Int(size.width), height: Int(size.height)))
+                        },
+                        sleep: { delay in try await Task.sleep(for: .seconds(delay * pace)) }
+                    )
                     try Task.checkCancellation()
-                    inputs += 1; lastAction = Date()
+                    inputs += 1
+                    lastAction = Date()
                 }
+
                 try Task.checkCancellation()
                 let outcome: GlideReport.Result = unconfirmed ? .deliveryFailed : (inputs > before ? .accepted : .processed)
-                diagnostics.record(actionKind,outcome,since:began,arrival:arrival,scroll:scrollStep,
-                                   link:linkPath,pickupMs:pickupMs,serviceMs:serviceMs)
+                diagnostics.record(
+                    actionKind, outcome, since: began, arrival: arrival, scroll: scrollStep,
+                    link: linkPath, pickupMs: pickupMs, serviceMs: serviceMs
+                )
                 if inputs > before && streaming {
                     activity.performedAction()
                     lastHelp = nil
@@ -988,19 +1070,16 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                 }
                 if (navigated || tapped) && streaming {
                     if note == nil {
-                        display(SessionNote(.progress,verticalScroll ? "Scrolling…" : "Checking the screen…"))
+                        display(SessionNote(.progress, verticalScroll ? "Scrolling…" : "Checking screen…"))
                     }
-                    feedback.began(at:lastAction,vertical:verticalScroll,tap:tapped,target:tapPoint)
-                    if navigated { cursor = GlideCursor(width:cursor.width,height:cursor.height) }
-                    // Wait for a post-input image before acknowledging a tap or lift. If
-                    // capture stalls, retain the guard against stale input.
-                    let timeout = ContinuousClock.now.advanced(by:.milliseconds(2600))
-                    try await frameGate.wait(until:timeout) {
+                    feedback.began(at: lastAction, vertical: verticalScroll, tap: tapped, target: tapPoint)
+                    if navigated { cursor = GlideCursor(width: cursor.width, height: cursor.height) }
+                    let timeout = ContinuousClock.now.advanced(by: .milliseconds(2600))
+                    try await frameGate.wait(until: timeout) {
                         feedback.pending != nil && streaming
                     }
                     if feedback.pending != nil && streaming {
                         diagnostics.navigationTimeout()
-                        display(SessionNote(.help,"Waiting for the screen to settle."))
                     }
                 }
             } catch {
@@ -1008,37 +1087,55 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                 cancelContact()
                 if let delivery = error as? PhoneInputDelivery.Failure {
                     switch delivery {
-                    case .contextChanged: issue = .contextChanged
-                    case .invalidAction: issue = .invalidAction
+                    case .contextChanged: cmdIssue = .contextChanged
+                    case .invalidAction: cmdIssue = .invalidAction
                     }
                 }
-                diagnostics.record(actionKind,issue,since:began,arrival:arrival,scroll:scrollStep,link:linkPath,pickupMs:pickupMs,serviceMs:serviceMs)
-                if launch == nil && streaming && arrival >= acceptingNotesSince && !checking {
-                    switch issue {
-                    case .unsupported, .invalidAction: display(SessionNote(.help,"I can’t perform that action on this iPhone."))
-                    case .deliveryFailed, .inputUnavailable: display(SessionNote(.help,"I couldn’t control this screen. Try again."))
-                    case .frameTimeout: display(SessionNote(.help,"I couldn’t see an updated screen."))
-                    default: break
-                    }
-                }
-                // Keep stale commands blocked. Use the previously accepted
-                // failure receipt without replaying input on a changed screen.
-                if issue != .oldView { failedInputs += 1 }
+                diagnostics.record(
+                    actionKind, cmdIssue, since: began, arrival: arrival, scroll: scrollStep,
+                    link: linkPath, pickupMs: pickupMs, serviceMs: serviceMs
+                )
+                if cmdIssue != .oldView { failedInputs += 1 }
                 receipt["status"] = "failed"
-                receipt["code"] = "execution_failed"
             }
-            receipt["timestamp"] = Int((ProcessInfo.processInfo.systemUptime-origin)*1e6)
-            receipts[id] = receipt; results.append(receipt)
-        }
-        if !results.isEmpty {
-            failure = .replyFailed
-            let replyID = UUID().uuidString
-            let reply: [String:Any] = ["type":"computer.command.results","event_id":replyID,"results":results,"held_modifiers":[String]()]
-            let buffer = RTCDataBuffer(data:try JSONSerialization.data(withJSONObject:reply),isBinary:false)
-            let sent = ProcessInfo.processInfo.systemUptime
-            guard channel?.sendData(buffer) == true else { throw GlideError("Could not acknowledge command.") }
-            diagnostics.sentReply(id:replyID,at:sent)
 
+            receipts[id] = receipt
+            actionCommandIDs.append(id)
+        }
+
+        // Send post-action settled screenshot back to the Antigravity bridge for the next step.
+        if let lastCmdID = actionCommandIDs.last, streaming, turnBusy {
+            let replyID = UUID().uuidString
+            let sent = ProcessInfo.processInfo.systemUptime
+            if let snap = await snapshotCurrentFramePayload() {
+                try await sendJSON([
+                    "type": "computer.command.acknowledged",
+                    "event_id": replyID,
+                    "command_id": lastCmdID,
+                    "outside": snap.outside,
+                    "width": snap.width,
+                    "height": snap.height,
+                    "mime_type": "image/jpeg",
+                    "image": snap.b64,
+                ])
+                diagnostics.sentReply(id: replyID, at: sent)
+            } else {
+                // Wait briefly for scene switch frame (e.g. right after Home or QuickLaunch)
+                try? await Task.sleep(for: .milliseconds(450))
+                if let snap = await snapshotCurrentFramePayload() {
+                    try await sendJSON([
+                        "type": "computer.command.acknowledged",
+                        "event_id": replyID,
+                        "command_id": lastCmdID,
+                        "outside": snap.outside,
+                        "width": snap.width,
+                        "height": snap.height,
+                        "mime_type": "image/jpeg",
+                        "image": snap.b64,
+                    ])
+                    diagnostics.sentReply(id: replyID, at: sent)
+                }
+            }
         }
     }
 }

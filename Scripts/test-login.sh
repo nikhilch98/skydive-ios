@@ -7,31 +7,34 @@ cat >"$tmp/check.swift" <<'SWIFT'
 import Foundation
 @main struct Check {
     @MainActor static func main() async throws {
-        let session = try BrowserLogin()
-        let url = session.authorizeURL(client:"fixture")
-        let fields = URLComponents(url:url,resolvingAgainstBaseURL:false)!.queryItems!
-        func value(_ key:String) -> String { fields.first { $0.name == key }!.value! }
-        precondition(url.host == "auth.openai.com")
-        precondition(value("code_challenge_method") == "S256" && value("code_challenge").count == 43)
-        precondition(value("redirect_uri") == BrowserLogin.redirect)
-        let state = value("state")
-        let watchdog = Task {
-            try await Task.sleep(for:.seconds(8))
-            fatalError("Loopback timed out")
-        }
-        let grant = try await session.wait {
-            Task {
-                for (token,code) in [("unrelated","wrong"),(state,"fixture")] {
-                    let callback = URL(string:BrowserLogin.redirect+"?state="+token+"&code="+code)!
-                    _ = try? await URLSession.shared.data(from:callback)
-                }
-            }
-        }
-        watchdog.cancel()
-        precondition(grant == "fixture")
-        print("Browser sign-in loopback and state checks passed")
+        let httpURL = try GlideAccount.normalizeBaseURL("192.168.1.42:8765/")
+        precondition(httpURL.absoluteString == "http://192.168.1.42:8765")
+
+        let httpsURL = try GlideAccount.normalizeBaseURL("https://agy.example.com/")
+        precondition(httpsURL.absoluteString == "https://agy.example.com")
+
+        let wsReq = try GlideAccount.makeWebSocketRequest(
+            from: AntigravityServerSession(
+                serverURL: "http://192.168.1.42:8765",
+                token: "secret_token_1234567890",
+                model: "gemini-helium-low"
+            )
+        )
+        precondition(wsReq.url?.absoluteString == "ws://192.168.1.42:8765/v1/live")
+        precondition(wsReq.value(forHTTPHeaderField: "Authorization") == "Bearer secret_token_1234567890")
+
+        let wssReq = try GlideAccount.makeWebSocketRequest(
+            from: AntigravityServerSession(
+                serverURL: "https://agy.example.com",
+                token: "secret_token_1234567890",
+                model: "gemini-helium-low"
+            )
+        )
+        precondition(wssReq.url?.absoluteString == "wss://agy.example.com/v1/live")
+        precondition(GlideAccount.defaultModel == "gemini-helium-low")
+        print("Antigravity URL normalization, WS/WSS upgrade and Bearer auth header checks passed")
     }
 }
 SWIFT
-swiftc -swift-version 6 Examples/CellUseDemo/{GlideAccount,AccountUsage,BrowserLogin}.swift "$tmp/check.swift" -o "$tmp/check"
+swiftc -swift-version 6 Examples/CellUseDemo/{GlideAccount,AccountUsage}.swift "$tmp/check.swift" -o "$tmp/check"
 "$tmp/check"

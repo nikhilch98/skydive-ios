@@ -3,25 +3,28 @@ import CellUse
 
 struct GlidePanel: View {
     let model: ProbeModel
-    @State private var vision = false
+    let account: GlideAccount
+    @State private var antigravityVision = false
     @State private var command = "Scroll down"
-    @State private var key = ""
     @State private var confirm = false
     @FocusState private var editing: Bool
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Picker("Control mode", selection: $vision) {
+            Picker("Control mode", selection: $antigravityVision) {
                 Text("Local").tag(false)
-                Text("OpenAI Vision").tag(true)
+                Text("Antigravity Vision").tag(true)
             }.pickerStyle(.segmented)
             Text("What should I do?").font(.title2.bold())
             TextField("Type or dictate a command", text: $command, axis: .vertical)
                 .lineLimit(1...4).focused($editing).textFieldStyle(.roundedBorder)
-            if vision {
-                SecureField("OpenAI API key", text: $key)
-                    .autocorrectionDisabled().textInputAutocapitalization(.never)
-                    .textFieldStyle(.roundedBorder).privacySensitive().focused($editing)
-                Text("Up to 3 actions. Each step sends your command and a full screenshot to OpenAI. API charges apply. Use only non-sensitive test screens. Taps can miss.")
+            if antigravityVision {
+                if account.signedIn {
+                    Text("Up to 3 actions via your Antigravity bridge (\(account.model)). Risky taps and sensitive text are gated locally.")
+                } else {
+                    Text("Connect your Antigravity bridge server on the main screen first.")
+                        .foregroundStyle(.red)
+                }
             } else {
                 HStack {
                     ForEach(["Scroll down", "Tap General", "Type Hello"], id: \.self) { sample in
@@ -44,16 +47,16 @@ struct GlidePanel: View {
                 } label: {
                     Label("Start task", systemImage: "play.fill").frame(maxWidth: .infinity)
                 }.buttonStyle(.borderedProminent).controlSize(.large)
-                .disabled(!model.canArmControlDemo || (vision ? key.isEmpty || command.isEmpty : GlideCommand.local(command) == nil && LabelAgent.label(command) == nil))
+                .disabled(!model.canArmControlDemo || (antigravityVision ? !account.signedIn || command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : GlideCommand.local(command) == nil && LabelAgent.label(command) == nil))
                 if !model.canArmControlDemo { Text("Return to phone setup to connect.").foregroundStyle(.secondary) }
             }
         }
         .font(.subheadline)
         .padding().background(.indigo.opacity(0.07), in: RoundedRectangle(cornerRadius: 22))
-        .confirmationDialog(vision ? "Send screenshots to OpenAI and allow up to 3 actions?" : "Allow one action in the next app?", isPresented: $confirm, titleVisibility: .visible) {
+        .confirmationDialog(antigravityVision ? "Send screenshots to your Antigravity server and allow up to 3 actions?" : "Allow one action in the next app?", isPresented: $confirm, titleVisibility: .visible) {
             Button("Start and switch apps") {
-                model.armGlide(goal: command, key: vision ? key.trimmingCharacters(in: .whitespacesAndNewlines) : nil)
-                key = ""
+                let creds = antigravityVision ? (try? account.currentCredentials()) : nil
+                model.armGlide(goal: command, credentials: creds)
             }
         }
     }

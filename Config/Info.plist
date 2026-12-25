@@ -7,12 +7,16 @@
   <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
   <key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.30.0</string>
-  <key>CFBundleVersion</key><string>76</string>
+  <key>CFBundleShortVersionString</key><string>0.31.0</string>
+  <key>CFBundleVersion</key><string>77</string>
   <key>UIBackgroundModes</key><array><string>audio</string><string>processing</string></array>
   <key>BGTaskSchedulerPermittedIdentifiers</key><array><string>$(PRODUCT_BUNDLE_IDENTIFIER).probe.*</string></array>
-  <key>NSMicrophoneUsageDescription</key><string>Share your voice with OpenAI during a live session.</string>
-  <key>NSLocalNetworkUsageDescription</key><string>Skydive uses the local network to find and pair with this iPhone so you can control it by voice.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Skydive listens for your spoken commands on this iPhone during a session.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>Skydive transcribes your voice commands on this iPhone so raw microphone audio stays private.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>Skydive uses your local network to connect to this iPhone and reach your Mac’s Antigravity bridge server.</string>
+  <key>NSAppTransportSecurity</key><dict>
+    <key>NSAllowsLocalNetworking</key><true/>
+  </dict>
   <key>NSBonjourServices</key><array>
     <string>_remotepairing-pairable-host._tcp</string>
     <string>_remotepairing._tcp</string>
