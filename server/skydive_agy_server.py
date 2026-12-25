@@ -335,7 +335,8 @@ class SkydiveBridgeServer:
         return self.port
 
     async def start(self) -> None:
-        self._server = await asyncio.start_server(self._handle_client, self.host, self.port)
+        bind_host: str | None = None if self.host in ("", "0.0.0.0", "::") else self.host
+        self._server = await asyncio.start_server(self._handle_client, bind_host, self.port)
 
     async def stop(self) -> None:
         if self._server is not None:
@@ -352,6 +353,8 @@ class SkydiveBridgeServer:
                 return
 
             path = req.path.split("?", 1)[0]
+            peer = writer.get_extra_info("peername")
+            peer_ip = peer[0] if isinstance(peer, tuple) and peer else "client"
             if req.method == "GET" and path == "/health":
                 await send_json_response(writer, HTTPStatus.OK, {"ok": True})
                 writer.close()
@@ -359,6 +362,7 @@ class SkydiveBridgeServer:
                 return
 
             if not verify_bearer(req, self.token):
+                print(f"[auth] 401 rejected {req.method} {path} from {peer_ip}", flush=True)
                 await send_json_response(
                     writer,
                     HTTPStatus.UNAUTHORIZED,
@@ -370,6 +374,7 @@ class SkydiveBridgeServer:
                 return
 
             if req.method == "GET" and path == "/v1/status":
+                print(f"[http] GET /v1/status from {peer_ip}", flush=True)
                 exe = self.planner.resolved_agy_bin()
                 signed_in = True
                 if self.planner._transport_factory is None:
@@ -396,9 +401,11 @@ class SkydiveBridgeServer:
                 return
 
             if path == "/v1/live" and req.is_websocket_upgrade:
+                print(f"[live] WebSocket session connected from {peer_ip}", flush=True)
                 ws = await WebSocketConnection.accept(req, reader, writer)
                 handler = LiveSessionHandler(ws, self.planner, default_model=self.default_model)
                 await handler.run()
+                print(f"[live] WebSocket session closed from {peer_ip}", flush=True)
                 return
 
             await send_json_response(writer, HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown route {path}"})

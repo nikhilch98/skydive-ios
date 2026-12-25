@@ -144,17 +144,42 @@ private final class SynthDelegateProxy: NSObject, AVSpeechSynthesizerDelegate, @
         }
     }
 
-    static func requestPermissions() async throws {
+    nonisolated static func requestPermissions() async throws {
         guard await AVAudioApplication.requestRecordPermission() else {
             throw GlideError("Allow Microphone access for Skydive in Settings.")
         }
-        let status = await withCheckedContinuation { (continuation: CheckedContinuation<SFSpeechRecognizerAuthorizationStatus, Never>) in
+        let status = await Self.requestSpeechAuthorization()
+        guard status == .authorized else {
+            throw GlideError("Allow Speech Recognition for Skydive in Settings so voice stays on this iPhone.")
+        }
+    }
+
+    /// Must be `nonisolated` so Swift 6 does not synthesize a `@MainActor` runtime trap on TCC's background XPC queue.
+    nonisolated private static func requestSpeechAuthorization() async -> SFSpeechRecognizerAuthorizationStatus {
+        await withCheckedContinuation { continuation in
             SFSpeechRecognizer.requestAuthorization { auth in
                 continuation.resume(returning: auth)
             }
         }
-        guard status == .authorized else {
-            throw GlideError("Allow Speech Recognition for Skydive in Settings so voice stays on this iPhone.")
+    }
+
+    /// Must be `nonisolated` so CoreAudio's realtime render thread never hits a `@MainActor` isolation check.
+    nonisolated private static func makeAudioTap(_ sink: RecognitionTapSink) -> AVAudioNodeTapBlock {
+        { buffer, _ in
+            sink.handle(buffer)
+        }
+    }
+
+    /// Must be `nonisolated` so Speech framework XPC callbacks never hit a `@MainActor` isolation check.
+    nonisolated private static func makeRecognitionHandler(
+        _ forward: @escaping @Sendable (String?, Bool, Bool) -> Void
+    ) -> (SFSpeechRecognitionResult?, (any Error)?) -> Void {
+        { result, error in
+            forward(
+                result?.bestTranscription.formattedString,
+                result?.isFinal ?? false,
+                error != nil
+            )
         }
     }
 
@@ -177,10 +202,7 @@ private final class SynthDelegateProxy: NSObject, AVSpeechSynthesizerDelegate, @
         guard format.sampleRate > 0, format.channelCount > 0 else {
             throw GlideError("No iPhone microphone input is available.")
         }
-        let sink = tapSink
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
-            sink.handle(buffer)
-        }
+        input.installTap(onBus: 0, bufferSize: 1024, format: format, block: Self.makeAudioTap(tapSink))
         tapInstalled = true
         engine.prepare()
         try engine.start()
@@ -264,30 +286,30 @@ private final class SynthDelegateProxy: NSObject, AVSpeechSynthesizerDelegate, @
         recognitionRequest = req
         tapSink.setRequest(req)
 
-        recognitionTask = recognizer.recognitionTask(with: req) { [weak self] result, error in
-            let transcript = result?.bestTranscription.formattedString
-            let isFinal = result?.isFinal ?? false
-            let hasError = error != nil
-            Task { @MainActor [weak self] in
-                guard let self, self.utteranceGeneration == passID else { return }
-                if let transcript {
-                    let cleaned = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !cleaned.isEmpty {
-                        self.updateTranscript(cleaned)
-                        self.scheduleSilenceEndpoint(for: cleaned, passID: passID)
+        recognitionTask = recognizer.recognitionTask(
+            with: req,
+            resultHandler: Self.makeRecognitionHandler { [weak self] transcript, isFinal, hasError in
+                Task { @MainActor [weak self] in
+                    guard let self, self.utteranceGeneration == passID else { return }
+                    if let transcript {
+                        let cleaned = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !cleaned.isEmpty {
+                            self.updateTranscript(cleaned)
+                            self.scheduleSilenceEndpoint(for: cleaned, passID: passID)
+                        }
                     }
-                }
-                if isFinal || hasError {
-                    let pending = self.liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if isFinal && !pending.isEmpty {
-                        self.commitUtterance(pending)
-                    } else if self.running && self.gateOpen && !self.speaking {
-                        self.stopRecognitionPass()
-                        self.beginRecognitionPass()
+                    if isFinal || hasError {
+                        let pending = self.liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if isFinal && !pending.isEmpty {
+                            self.commitUtterance(pending)
+                        } else if self.running && self.gateOpen && !self.speaking {
+                            self.stopRecognitionPass()
+                            self.beginRecognitionPass()
+                        }
                     }
                 }
             }
-        }
+        )
     }
 
     private func scheduleSilenceEndpoint(for text: String, passID: UInt64) {
