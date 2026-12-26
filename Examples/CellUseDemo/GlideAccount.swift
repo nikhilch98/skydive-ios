@@ -22,16 +22,21 @@ struct AntigravityModelOption: Codable, Hashable, Identifiable, Sendable {
     let label: String
 
     static let defaults: [AntigravityModelOption] = [
+        AntigravityModelOption(id: "cascade-neon", label: "Adaptive Neon Cascade (Neon + Hydrogen)"),
         AntigravityModelOption(id: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High · Default)"),
+        AntigravityModelOption(id: "cascade", label: "Adaptive Hydrogen Cascade (High + Low)"),
+        AntigravityModelOption(id: "gemini-4-neon-low", label: "Gemini 4 Neon (Low · Fast Flagship)"),
+        AntigravityModelOption(id: "gemini-4-neon-medium", label: "Gemini 4 Neon (Medium)"),
+        AntigravityModelOption(id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)"),
+        AntigravityModelOption(id: "gemini-4-neon-xhigh", label: "Gemini 4 Neon (XHigh)"),
         AntigravityModelOption(id: "gemini-4-hydrogen-medium", label: "Gemini 4 Hydrogen (Medium)"),
         AntigravityModelOption(id: "gemini-4-hydrogen-low", label: "Gemini 4 Hydrogen (Low)"),
         AntigravityModelOption(id: "gemini-helium-low", label: "Gemini Helium (Low)"),
         AntigravityModelOption(id: "gemini-helium-high", label: "Gemini Helium (High)"),
         AntigravityModelOption(id: "gemini-4-carbon-low", label: "Gemini 4 Carbon (Low)"),
         AntigravityModelOption(id: "gemini-4-carbon-medium", label: "Gemini 4 Carbon (Medium)"),
-        AntigravityModelOption(id: "gemini-4-neon-low", label: "Gemini 4 Neon (Low)"),
-        AntigravityModelOption(id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)"),
-        AntigravityModelOption(id: "gemini-pro-orchestrator", label: "Orchestrator"),
+        AntigravityModelOption(id: "gemini-pro-orchestrator-neon", label: "Orchestrator (Neon)"),
+        AntigravityModelOption(id: "gemini-pro-orchestrator", label: "Orchestrator (Carbon)"),
     ]
 }
 

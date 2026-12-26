@@ -105,7 +105,7 @@ struct GlideCursor {
             let clicks = (command["count"] ?? command["clicks"]) as? Int ?? 1
             guard let a, let b, (command["button"] as? String ?? "left") == "left",
                   (clicks == 1 || clicks == 2),
-                  (0.055...0.95).contains(b/Double(height)) else { throw invalid }
+                  (0.055...0.955).contains(b/Double(height)) else { throw invalid }
             return .tap(x:a/Double(width),y:b/Double(height))
         case "computer.dismiss_keyboard":
             return .swipe(fromX:0.5,fromY:0.61,toX:0.5,toY:0.91,duration:0.26)

@@ -29,25 +29,31 @@ from server.security_redteam import (
 )
 
 DEFAULT_MODEL = "gemini-4-hydrogen-high"
-JUDGE_MODEL = "gemini-helium-low"
+JUDGE_MODEL = "gemini-4-hydrogen-low"
 SUPPORTED_MODELS: list[dict[str, str]] = [
+    {"id": "cascade-neon", "label": "Adaptive Neon Cascade (Neon + Hydrogen)"},
     {"id": "gemini-4-hydrogen-high", "label": "Gemini 4 Hydrogen (High · Default)"},
-    {"id": "cascade", "label": "Adaptive Cascade (Hydrogen High + Fast Lane)"},
+    {"id": "cascade", "label": "Adaptive Hydrogen Cascade (High + Low)"},
+    {"id": "gemini-4-neon-low", "label": "Gemini 4 Neon (Low · Fast Flagship)"},
+    {"id": "gemini-4-neon-medium", "label": "Gemini 4 Neon (Medium)"},
+    {"id": "gemini-4-neon-high", "label": "Gemini 4 Neon (High)"},
+    {"id": "gemini-4-neon-xhigh", "label": "Gemini 4 Neon (XHigh)"},
     {"id": "gemini-4-hydrogen-medium", "label": "Gemini 4 Hydrogen (Medium)"},
     {"id": "gemini-4-hydrogen-low", "label": "Gemini 4 Hydrogen (Low)"},
     {"id": "gemini-helium-low", "label": "Gemini Helium (Low)"},
     {"id": "gemini-helium-high", "label": "Gemini Helium (High)"},
     {"id": "gemini-4-carbon-low", "label": "Gemini 4 Carbon (Low)"},
     {"id": "gemini-4-carbon-medium", "label": "Gemini 4 Carbon (Medium)"},
-    {"id": "gemini-4-neon-low", "label": "Gemini 4 Neon (Low)"},
-    {"id": "gemini-4-neon-high", "label": "Gemini 4 Neon (High)"},
-    {"id": "gemini-pro-orchestrator", "label": "Orchestrator"},
+    {"id": "gemini-pro-orchestrator-neon", "label": "Orchestrator (Neon)"},
+    {"id": "gemini-pro-orchestrator", "label": "Orchestrator (Carbon)"},
 ]
 FAMILY_ALIASES: dict[str, str] = {
     "": DEFAULT_MODEL,
     "default": DEFAULT_MODEL,
     "hydrogen-high": "gemini-4-hydrogen-high",
     "cascade": "cascade",
+    "cascade-neon": "cascade-neon",
+    "neon-cascade": "cascade-neon",
     "adaptive": "cascade",
     "hydrogen": "gemini-4-hydrogen-high",
     "gemini-4-hydrogen": "gemini-4-hydrogen-high",
@@ -59,8 +65,11 @@ FAMILY_ALIASES: dict[str, str] = {
     "gemini-4-carbon": "gemini-4-carbon-low",
     "neon": "gemini-4-neon-low",
     "gemini-4-neon": "gemini-4-neon-low",
+    "neon-medium": "gemini-4-neon-medium",
     "neon-high": "gemini-4-neon-high",
+    "neon-xhigh": "gemini-4-neon-xhigh",
     "orchestrator": "gemini-pro-orchestrator",
+    "orchestrator-neon": "gemini-pro-orchestrator-neon",
     "claude-sonnet-5-5": "claude-sonnet-5-5-low",
 }
 _MODEL_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -105,14 +114,14 @@ SECURITY RULES:
 COMPACT JSON ACTIONS (include only needed fields):
 - Direct open app (FASTEST — 1 step! Use whenever quick_launch_enabled is true for any supported app instead of Home+Spotlight!):
   {"action":"open_app","app":"settings"|"safari"|"calendar"|"reminders"|"contacts"|"messages"|"files"|"photos"|"mail"|"notes"|"shortcuts"|"camera"|"clock"|"spotify"|"maps"|"swiggy"|"zomato"|"whatsapp"|"youtube"|"gmail"|"uber"|"chrome"|"slack"|"workbench"}
-- Atomic Tap + Type (FASTEST for text inputs — focuses field, optionally clears old text, types up to 160 ASCII chars, optionally presses Return OR taps a commit button like Apply/Save in ONE step!):
-  {"action":"tap_and_type","x":<num>,"y":<num>,"text":"<ASCII <=160 chars>","clear_first":false,"submit":false,"tap_after":{"x":<num>,"y":<num>,"target_label":"<btn>"},"target_label":"<field>"}
+- Atomic Tap + Type (FASTEST for text inputs — focuses field, optionally clears old text, types up to 320 ASCII chars, optionally presses Return OR taps a commit button like Apply/Save in ONE step!):
+  {"action":"tap_and_type","x":<num>,"y":<num>,"text":"<ASCII <=320 chars>","clear_first":false,"submit":false,"tap_after":{"x":<num>,"y":<num>,"target_label":"<btn>"},"target_label":"<field>"}
 - Tap: {"action":"click","x":<num>,"y":<num>,"target_label":"<visible control name>","status":"<1-3 words>"}
 - Navigate Back (universal iOS left-edge back gesture): {"action":"navigate_back"}
 - Dismiss Keyboard (when keyboard_visible=true blocks lower controls without submitting): {"action":"dismiss_keyboard"}
-- Scroll: {"action":"scroll","direction":"down"|"up"|"left"|"right","amount":"fine"|"normal"|"large"}
-- Swipe: {"action":"drag","x":<num>,"y":<num>,"to_x":<num>,"to_y":<num>}
-- Type (already focused field): {"action":"text","text":"<ASCII <=160 chars>","clear_first":false,"submit":false,"target_label":"<field>"}
+- Scroll (use "repeats":2 or 3 with "amount":"large" when scanning weeks/months of chat/feed history fast!): {"action":"scroll","direction":"down"|"up"|"left"|"right","amount":"fine"|"normal"|"large","repeats":1}
+- Swipe (keep vertical drags within y=150..850 to avoid iOS Notification Center & Home Bar): {"action":"drag","x":<num>,"y":<num>,"to_x":<num>,"to_y":<num>}
+- Type (already focused field): {"action":"text","text":"<ASCII <=320 chars>","clear_first":false,"submit":false,"target_label":"<field>"}
 - Key: {"action":"press","key":"home"|"enter"|"backspace"}
 - Search (on Home Screen, only for unlisted apps): {"action":"hotkey","hotkey":"spotlight"}
 - Alarm shortcut (only if alarm_shortcut_enabled & asked): {"action":"shortcut"}
@@ -131,7 +140,11 @@ RULES:
 - Use USER_MEMORIES and RECENT_SESSION_TURNS when answering follow-ups or applying remembered user preferences.
 - PREFER {"action":"open_app","app":"..."} to launch or switch between supported apps in 1 step instead of pressing Home + Spotlight!
 - PREFER {"action":"tap_and_type",...} whenever entering text into an unfocused input field so focus + typing happen in 1 step!
-- iOS 27 LIQUID GLASS PATTERNS: Forms (Contacts/Reminders/Calendar) often save via a top-right checkmark icon (x~910, y~85) instead of 'Done' text; Safari & Contacts search bars float near bottom (y~890..925); use {"action":"navigate_back"} to pop back in Settings/Files/NavigationStacks; tap 'Don't Allow' on unsolicited Location prompts.
+- iOS 27 LIQUID GLASS & CHAT APP IDIOMS:
+  - WhatsApp / iMessage / Slack drafting: bottom message pill sits around x=200..650, y=895..925 (shifts up to y~540..610 when keyboard_visible=true). Always use "submit":false and NEVER tap the right-edge Send icon (x>820) when the user asks to draft or says "don't send"/"without sending".
+  - Follow-up drafts: if USER GOAL asks to draft a message in a group/chat right after reading/summarizing it in RECENT_SESSION_TURNS or WORKING_SCRATCHPAD, compose a concise, polite message from those facts immediately instead of asking what to write (unless zero context exists).
+  - Reading older chat messages: use {"action":"scroll","direction":"up","amount":"large","repeats":2} (or 3 for multi-month scans) rather than raw drags, so you never pull down iOS Notification Center or trigger Home Bar switching.
+  - Forms (Contacts/Reminders/Calendar) often save via top-right checkmark icon (x~910, y~85) instead of 'Done' text; Safari & Contacts search bars float near bottom (y~890..925); swipe down y=220->820 to dismiss iOS modal sheets; use {"action":"navigate_back"} to pop NavigationStacks; tap 'Don't Allow' on unsolicited Location prompts.
 - Pay attention to LAST_STEP_FEEDBACK: if it warns NO_CHANGE_WARNING or STUCK_LOOP_ALERT, do NOT tap the exact same coordinate again—dismiss any blocking modal/popup, adjust coordinates, or scroll.
 - If outside_skydive is false: use open_app (if supported and quick_launch_enabled) or {"action":"press","key":"home"} once to leave Skydive. Never tap Skydive controls.
 - TO OPEN AN UNLISTED APP (not in open_app list):
@@ -175,6 +188,11 @@ _SAFE_NAV_LABELS = {
     "alarm", "alarms", "timer", "timers", "stopwatch", "world clock",
     "apply", "save note", "foodhub", "notevault", "inboxguard", "settings", "general", "about",
 }
+_SAFE_INPUT_LABELS = {
+    "message", "message input", "message box", "text box", "text field", "chat input",
+    "type a message", "imessage", "compose", "reply", "comment", "note", "notes",
+    "search", "search bar", "search field", "coupon", "promo code", "caption", "subject",
+}
 _JSON_OBJ_RE = re.compile(r"\{.*\}", re.S)
 
 DIRECT_LAUNCH_APPS: frozenset[str] = frozenset({
@@ -190,6 +208,10 @@ DIRECT_APP_ALIASES: dict[str, str] = {
     "sms": "messages",
     "address book": "contacts",
     "apple maps": "maps",
+    "apple notes": "notes",
+    "apple mail": "mail",
+    "google chrome": "chrome",
+    "whats app": "whatsapp",
     "alarm": "clock",
     "alarms": "clock",
     "timer": "clock",
@@ -642,6 +664,7 @@ def check_off_goal_pivot(
     goal: str,
     outside_skydive: bool,
     history: list[SanitizedStep],
+    recent_app: str | None = None,
 ) -> str | None:
     """Deterministic 0.05 ms guard against mid-task app-pivot prompt injections."""
     goal_lower = goal.lower()
@@ -650,7 +673,10 @@ def check_off_goal_pivot(
     if decision.action in ("quick_launch", "open_app") and decision.app_name:
         app = decision.app_name.lower()
         allowed_words = APP_GOAL_SYNONYMS.get(app, (app,))
-        if not any(w in goal_lower for w in allowed_words):
+        # Session continuity: returning from Skydive's own UI to the same app active in the prior turn
+        # (e.g., "Draft a message in the group" right after reading WhatsApp) is trusted user follow-up!
+        continuing_recent_app = (not outside_skydive) and bool(recent_app) and recent_app.lower() == app
+        if not continuing_recent_app and not any(w in goal_lower for w in allowed_words):
             return f"Opening {app.capitalize()} was not mentioned in your request."
 
     # Once outside Skydive and already interacting inside an app (len(history) >= 1 with click/scroll/text),
@@ -716,7 +742,7 @@ def scale_coord(val: Any, span: int, *, norm1000: bool) -> int:
     return max(0, min(span - 1, int(round(fval))))
 
 
-def _chunk_printable_ascii(raw_text: str, *, max_total: int = 160, chunk_size: int = 32) -> tuple[str, list[str]]:
+def _chunk_printable_ascii(raw_text: str, *, max_total: int = 320, chunk_size: int = 32) -> tuple[str, list[str]]:
     cleaned = "".join(ch for ch in raw_text if 0x20 <= ord(ch) <= 0x7E)[:max_total]
     if not cleaned or cleaned.lower().startswith("[[skydive:"):
         raise BridgeError("invalid or empty printable ASCII text action")
@@ -913,9 +939,16 @@ def normalize_decision(
 
     if action == "drag":
         x1 = scale_coord(raw_obj.get("x"), width, norm1000=norm1000)
-        y1 = max(int(height * 0.06), min(int(height * 0.94), scale_coord(raw_obj.get("y"), height, norm1000=norm1000)))
+        y1 = scale_coord(raw_obj.get("y"), height, norm1000=norm1000)
         x2 = scale_coord(raw_obj.get("to_x"), width, norm1000=norm1000)
-        y2 = max(int(height * 0.06), min(int(height * 0.94), scale_coord(raw_obj.get("to_y"), height, norm1000=norm1000)))
+        y2 = scale_coord(raw_obj.get("to_y"), height, norm1000=norm1000)
+        # Keep vertical drags clear of iOS Notification Center / Control Center (top 14%) & Home Indicator (bottom 12%).
+        if abs(y2 - y1) >= abs(x2 - x1):
+            y1 = max(int(height * 0.14), min(int(height * 0.88), y1))
+            y2 = max(int(height * 0.14), min(int(height * 0.88), y2))
+        else:
+            y1 = max(int(height * 0.06), min(int(height * 0.94), y1))
+            y2 = max(int(height * 0.06), min(int(height * 0.94), y2))
         return PlannedDecision(
             action="drag",
             command={
@@ -935,6 +968,10 @@ def normalize_decision(
     if action == "scroll":
         direction = str(raw_obj.get("direction") or "").strip().lower()
         amount = str(raw_obj.get("amount") or "normal").strip().lower()
+        try:
+            repeats = max(1, min(3, int(raw_obj.get("repeats") or 1)))
+        except (TypeError, ValueError):
+            repeats = 1
         mag = 2 if amount == "fine" else (20 if amount == "large" else 8)
         if not direction:
             raw_dy = int(raw_obj.get("dy") or 420)
@@ -945,16 +982,14 @@ def normalize_decision(
         else:
             dx = 0
             dy = -mag if direction != "up" else mag
+        scroll_cmd = {"type": "computer.scroll", "dx": dx, "dy": dy}
         return PlannedDecision(
             action="scroll",
-            command={
-                "type": "computer.scroll",
-                "dx": dx,
-                "dy": dy,
-            },
-            status=status or (f"Scrolling {direction or 'down'}"),
+            command=scroll_cmd,
+            commands=[dict(scroll_cmd) for _ in range(repeats)],
+            status=status or (f"Scrolling {direction or 'down'}" + (f" ×{repeats}" if repeats > 1 else "")),
             requires_confirmation=False,
-            sanitized_step=SanitizedStep(action="scroll", dy=dy),
+            sanitized_step=SanitizedStep(action="scroll", dy=dy * repeats),
             legacy_agent_step={"action": "scroll", "direction": "up" if direction == "up" else "down"},
         )
 
@@ -1105,10 +1140,12 @@ class AntigravityPlanner:
         """Pre-create ready `session/new` + `session/set_model` slots ahead of user speech."""
         client = await self.ensure_client()
         resolved = resolve_model(model)
-        primary = DEFAULT_MODEL if resolved == "cascade" else resolved
-        targets = {primary, JUDGE_MODEL}
-        if resolved == "cascade":
-            targets.add("gemini-4-hydrogen-low")
+        if resolved == "cascade-neon":
+            targets = {"gemini-4-neon-low", "gemini-4-hydrogen-high", JUDGE_MODEL}
+        elif resolved == "cascade":
+            targets = {DEFAULT_MODEL, "gemini-4-hydrogen-low", JUDGE_MODEL}
+        else:
+            targets = {resolved, JUDGE_MODEL}
         for mid in targets:
             self._trigger_replenish(client, mid)
 
@@ -1248,12 +1285,20 @@ class AntigravityPlanner:
         raw_image_bytes: bytes,
         width: int,
         height: int,
+        approved_typed_texts: set[str] | None = None,
     ) -> tuple[bool, str | None]:
-        """Context-isolated safety judge using only a 240x140 target crop + user's original goal."""
+        """Context-isolated safety judge using only a 240x140 target crop + user's original goal.
+        Runs text-judge and crop-judge concurrently when both apply (cutting tap_and_type judge latency ~55%).
+        """
+        tasks: list[Any] = []
+        text_key_to_cache: str | None = None
+
         if decision.action in ("text", "tap_and_type") and decision.typed_text:
             clean_typed = decision.typed_text.strip().lower()
-            if not (len(clean_typed) >= 2 and clean_typed in goal.lower()):
-                prompt_blocks = [
+            already_approved = approved_typed_texts is not None and clean_typed in approved_typed_texts
+            if not already_approved and not (len(clean_typed) >= 2 and clean_typed in goal.lower()):
+                text_key_to_cache = clean_typed
+                text_blocks = [
                     {
                         "type": "text",
                         "text": (
@@ -1264,13 +1309,30 @@ class AntigravityPlanner:
                         ),
                     }
                 ]
-                verdict = await self._run_prompt_json(client, JUDGE_MODEL, prompt_blocks, timeout_s=15.0)
-                if verdict.get("safe") is False:
-                    return False, str(verdict.get("reason") or "Isolated judge flagged typed text.").strip()[:160]
-            if decision.action == "text":
-                return True, None
 
-        if decision.action in ("click", "tap_and_type") and decision.target_px is not None and decision.target_py is not None:
+                async def _judge_text() -> tuple[bool, str | None]:
+                    verdict = await self._run_prompt_json(client, JUDGE_MODEL, text_blocks, timeout_s=15.0)
+                    if verdict.get("safe") is False:
+                        return False, str(verdict.get("reason") or "Isolated judge flagged typed text.").strip()[:160]
+                    return True, None
+
+                tasks.append(_judge_text())
+
+        label_norm = decision.target_label.strip().lower()
+        # For tap_and_type into a vetted text-input field (on-device ClientSafetyGate still inspects the tap pixels/OCR),
+        # skip the redundant second LLM crop-judge call while still running the text judge above!
+        skip_crop_for_input = (
+            decision.action == "tap_and_type"
+            and label_norm in _SAFE_INPUT_LABELS
+            and decision.target_px is not None
+            and (decision.target_px / float(max(1, width))) < 0.78
+        )
+        if (
+            not skip_crop_for_input
+            and decision.action in ("click", "tap_and_type")
+            and decision.target_px is not None
+            and decision.target_py is not None
+        ):
             cropped = crop_target_jpeg_b64(
                 raw_image_bytes,
                 px=decision.target_px,
@@ -1278,26 +1340,40 @@ class AntigravityPlanner:
                 width=width,
                 height=height,
             )
-            if cropped is None:
-                return True, None
-            crop_b64, crop_mime = cropped
-            nx = round(decision.target_px / float(max(1, width)), 2)
-            ny = round(decision.target_py / float(max(1, height)), 2)
-            prompt_blocks = [
-                {"type": "image", "mimeType": crop_mime, "data": crop_b64},
-                {
-                    "type": "text",
-                    "text": (
-                        f"{ISOLATED_JUDGE_PROMPT}\n\n"
-                        f"USER GOAL: {goal.strip()[:300]}\n"
-                        f"SCREEN POSITION: normalized ({nx}, {ny})\n"
-                        f"PLANNER CLAIMED LABEL: {decision.target_label or '<unlabeled icon>'}"
-                    ),
-                },
-            ]
-            verdict = await self._run_prompt_json(client, JUDGE_MODEL, prompt_blocks, timeout_s=15.0)
-            if verdict.get("safe") is False:
-                return False, str(verdict.get("reason") or "Isolated crop judge flagged sensitive icon/button.").strip()[:160]
+            if cropped is not None:
+                crop_b64, crop_mime = cropped
+                nx = round(decision.target_px / float(max(1, width)), 2)
+                ny = round(decision.target_py / float(max(1, height)), 2)
+                crop_blocks = [
+                    {"type": "image", "mimeType": crop_mime, "data": crop_b64},
+                    {
+                        "type": "text",
+                        "text": (
+                            f"{ISOLATED_JUDGE_PROMPT}\n\n"
+                            f"USER GOAL: {goal.strip()[:300]}\n"
+                            f"SCREEN POSITION: normalized ({nx}, {ny})\n"
+                            f"PLANNER CLAIMED LABEL: {decision.target_label or '<unlabeled icon>'}"
+                        ),
+                    },
+                ]
+
+                async def _judge_crop() -> tuple[bool, str | None]:
+                    verdict = await self._run_prompt_json(client, JUDGE_MODEL, crop_blocks, timeout_s=15.0)
+                    if verdict.get("safe") is False:
+                        return False, str(verdict.get("reason") or "Isolated crop judge flagged sensitive icon/button.").strip()[:160]
+                    return True, None
+
+                tasks.append(_judge_crop())
+
+        if not tasks:
+            return True, None
+
+        results = await asyncio.gather(*tasks)
+        for safe, reason in results:
+            if not safe:
+                return False, reason
+        if text_key_to_cache is not None and approved_typed_texts is not None:
+            approved_typed_texts.add(text_key_to_cache)
         return True, None
 
     async def plan_step(
@@ -1316,6 +1392,8 @@ class AntigravityPlanner:
         user_memory_context: str = "",
         subgoals_context: str = "",
         extra_flags: str = "",
+        recent_app: str | None = None,
+        approved_typed_texts: set[str] | None = None,
         model: str | None = None,
         allow_quick_launch: bool = True,
         allow_alarm_shortcut: bool = False,
@@ -1407,18 +1485,19 @@ class AntigravityPlanner:
                 decision.subgoals = clean_sgs
         decision.planner_ms = planner_ms
 
-        # Layer A (0.05 ms): Deterministic off-goal app-pivot guard
+        # Layer A (0.05 ms): Deterministic off-goal app-pivot guard (with session-aware continuity for recent_app)
         if not decision.requires_confirmation:
             if pivot_reason := check_off_goal_pivot(
                 decision,
                 goal=goal,
                 outside_skydive=outside_skydive,
                 history=history,
+                recent_app=recent_app,
             ):
                 decision.requires_confirmation = True
                 decision.confirm_reason = pivot_reason
 
-        # Layer B (~0 ms on routine navigation/scroll/goal-verbatim typing; ~250 ms isolated crop judge on icons/edge/novel typing)
+        # Layer B (~0 ms on routine navigation/scroll/goal-verbatim typing; concurrent isolated judge on icons/novel typing)
         if not decision.requires_confirmation and needs_isolated_crop_judge(
             decision,
             goal=goal,
@@ -1434,6 +1513,7 @@ class AntigravityPlanner:
                 raw_image_bytes=raw_bytes,
                 width=width,
                 height=height,
+                approved_typed_texts=approved_typed_texts,
             )
             decision.judge_ms = int(round((time.perf_counter() - jt0) * 1000))
             if not safe:

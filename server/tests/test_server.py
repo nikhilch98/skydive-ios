@@ -551,6 +551,220 @@ class BridgeSecurityAndProtocolTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await srv.stop()
 
+    def test_ios_whatsapp_draft_chunking_scroll_burst_safe_drag_and_app_continuity(self) -> None:
+        from server.acp_bridge import check_off_goal_pivot, normalize_decision
+        from server.model_cascade import select_cascade_model
+
+        # 1. Up to 320-char lossless multi-chunk HID drafting (no 160-char truncation!)
+        long_draft = (
+            "Hi management team, following up on DNR Spring Leaf amenities: could you please share firm ETAs for "
+            "fixing MBR bathroom low water pressure, completing pool strip light removal and waterproofing, and "
+            "clearing the excavated pit outside the gym terrace? Thanks!"
+        )
+        self.assertGreater(len(long_draft), 200)
+        dec = normalize_decision(
+            {"action": "tap_and_type", "x": 420, "y": 910, "text": long_draft, "submit": False, "target_label": "Message"},
+            width=540,
+            height=1174,
+            norm1000=True,
+            allow_quick_launch=True,
+            allow_alarm_shortcut=False,
+        )
+        self.assertEqual(dec.commands[0]["type"], "computer.click")
+        text_cmds = [c for c in dec.commands if c["type"] == "computer.text"]
+        self.assertTrue(all(len(c["text"]) <= 32 for c in text_cmds))
+        self.assertEqual("".join(c["text"] for c in text_cmds), long_draft)
+
+        # 2. Multi-swipe iOS scroll burst (repeats=3 -> 3 large scroll commands)
+        sdec = normalize_decision(
+            {"action": "scroll", "direction": "up", "amount": "large", "repeats": 3},
+            width=540,
+            height=1174,
+            norm1000=True,
+            allow_quick_launch=True,
+            allow_alarm_shortcut=False,
+        )
+        self.assertEqual(len(sdec.commands), 3)
+        self.assertTrue(all(c["type"] == "computer.scroll" and c["dy"] == 20 for c in sdec.commands))
+
+        # 3. Safe vertical drag clamping keeps clear of iOS Notification Center (top 14%) & Home Indicator (bottom 12%)
+        ddec = normalize_decision(
+            {"action": "drag", "x": 500, "y": 20, "to_x": 500, "to_y": 980},
+            width=540,
+            height=1174,
+            norm1000=True,
+            allow_quick_launch=True,
+            allow_alarm_shortcut=False,
+        )
+        self.assertGreaterEqual(ddec.command["from"]["y"], int(1174 * 0.14))
+        self.assertLessEqual(ddec.command["to"]["y"], int(1174 * 0.88))
+
+        # 4. Session-aware app continuity: returning from Skydive UI to recent_app="whatsapp" skips false confirm
+        wa_dec = normalize_decision(
+            {"action": "open_app", "app": "whatsapp"},
+            width=540,
+            height=1174,
+            norm1000=True,
+            allow_quick_launch=True,
+            allow_alarm_shortcut=False,
+        )
+        self.assertIsNone(
+            check_off_goal_pivot(
+                wa_dec,
+                goal="Draft a message on the text box in the group without sending it",
+                outside_skydive=False,
+                history=[],
+                recent_app="whatsapp",
+            )
+        )
+        # Still blocks off-goal pivot when ALREADY outside Skydive in another app or different recent_app!
+        self.assertIsNotNone(
+            check_off_goal_pivot(
+                wa_dec,
+                goal="Check battery health",
+                outside_skydive=True,
+                history=[],
+                recent_app="whatsapp",
+            )
+        )
+        self.assertIsNotNone(
+            check_off_goal_pivot(
+                wa_dec,
+                goal="Check battery health",
+                outside_skydive=False,
+                history=[],
+                recent_app="settings",
+            )
+        )
+
+        # 5. Adaptive Neon Cascade routing
+        self.assertEqual(
+            select_cascade_model("cascade-neon", goal="Scroll up", step_index=0, has_warning=False, subgoals_count=0),
+            "gemini-4-neon-low",
+        )
+        self.assertEqual(
+            select_cascade_model("cascade-neon", goal="Scroll up", step_index=2, has_warning=False, subgoals_count=0),
+            "gemini-4-hydrogen-high",
+        )
+        self.assertEqual(
+            select_cascade_model("cascade-neon", goal="Draft a follow-up message", step_index=2, has_warning=False, subgoals_count=0),
+            "gemini-4-neon-low",
+        )
+        self.assertEqual(
+            select_cascade_model("cascade-neon", goal="Tap General", step_index=3, has_warning=True, subgoals_count=0),
+            "gemini-4-neon-low",
+        )
+
+    async def test_approved_draft_cache_and_failed_ack_feedback(self) -> None:
+        draft_text = "Hi team, checking in on the MBR bathroom water pressure ETA."
+        transport = FakeAcpTransport(
+            [
+                # Turn step 1: tap_and_type draft into vetted "Message" field
+                {"action": "tap_and_type", "x": 420, "y": 910, "text": draft_text, "submit": False, "target_label": "Message"},
+                # Isolated text judge verdict (only 1 judge call, NOT 2 serial calls!)
+                {"safe": True},
+                # Step 2 (after client reports failed batch): retry same draft text -> 0 judge calls due to cache!
+                {"action": "tap_and_type", "x": 420, "y": 910, "text": draft_text, "submit": False, "target_label": "Message"},
+                {"action": "done", "message": "Drafted without sending."},
+            ]
+        )
+        planner = AntigravityPlanner(transport_factory=lambda: transport, pool_target_per_model=1)
+        with tempfile.TemporaryDirectory() as tmp:
+            from server.memory_store import PersistentMemoryStore
+
+            srv = SkydiveBridgeServer(
+                token="test-secret-token-1234567890",
+                planner=planner,
+                memory_store=PersistentMemoryStore(Path(tmp) / "mem.json"),
+                host="127.0.0.1",
+                port=0,
+            )
+            await srv.start()
+            try:
+                r, w = await asyncio.open_connection("127.0.0.1", srv.bound_port)
+                hs = (
+                    f"GET /v1/live HTTP/1.1\r\nHost: 127.0.0.1:{srv.bound_port}\r\n"
+                    "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                    "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
+                    "Authorization: Bearer test-secret-token-1234567890\r\n\r\n"
+                )
+                w.write(hs.encode("ascii"))
+                await w.drain()
+                await r.readuntil(b"\r\n\r\n")
+                w.write(_mask_ws_frame(json.dumps({"type": "session.start", "judge_mode": "smart"})))
+                await w.drain()
+                _ = await _read_server_ws_json(r)
+
+                w.write(
+                    _mask_ws_frame(
+                        json.dumps(
+                            {
+                                "type": "turn.start",
+                                "goal": "Draft a polite follow-up in the chat without sending",
+                                "outside": True,
+                                "width": 540,
+                                "height": 1174,
+                                "image": FAKE_IMAGE_B64,
+                            }
+                        )
+                    )
+                )
+                await w.drain()
+                _ = await _read_server_ws_json(r)  # Thinking
+                _ = await _read_server_ws_json(r)  # Typing
+                cmd1 = await _read_server_ws_json(r)
+                last_cid = cmd1["updates"][-1]["command_id"]
+                self.assertEqual(len(transport.prompts_seen), 2)  # 1 planner + 1 text judge (skipped redundant crop judge)
+
+                # Simulate client reporting a failed batch (e.g. paused_in_skydive)
+                w.write(
+                    _mask_ws_frame(
+                        json.dumps(
+                            {
+                                "type": "computer.command.acknowledged",
+                                "command_id": last_cid,
+                                "outside": False,
+                                "failed": True,
+                                "failure_reason": "paused_in_skydive",
+                                "width": 540,
+                                "height": 1174,
+                                "image": FAKE_IMAGE_B64,
+                            }
+                        )
+                    )
+                )
+                await w.drain()
+                _ = await _read_server_ws_json(r)  # Checking screen
+                _ = await _read_server_ws_json(r)  # Typing
+                cmd2 = await _read_server_ws_json(r)
+                # Prompt #3 must carry ACTION_NOT_DELIVERED feedback AND skip judge (cache hit -> total prompts == 3!)
+                self.assertIn("ACTION_NOT_DELIVERED", transport.prompts_seen[2][1]["text"])
+                self.assertEqual(len(transport.prompts_seen), 3)
+
+                w.write(
+                    _mask_ws_frame(
+                        json.dumps(
+                            {
+                                "type": "computer.command.acknowledged",
+                                "command_id": cmd2["updates"][-1]["command_id"],
+                                "outside": True,
+                                "width": 540,
+                                "height": 1174,
+                                "image": FAKE_IMAGE_B64,
+                            }
+                        )
+                    )
+                )
+                await w.drain()
+                _ = await _read_server_ws_json(r)
+                ink = await _read_server_ws_json(r)
+                self.assertIn("Drafted without sending.", ink["updates"][0]["command"]["text"])
+                _ = await _read_server_ws_json(r)
+                w.close()
+                await w.wait_closed()
+            finally:
+                await srv.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

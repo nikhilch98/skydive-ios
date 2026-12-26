@@ -69,6 +69,12 @@ def compress_step_history(history: Sequence[Any], *, keep_recent: int = 8) -> st
     return "\n".join(lines)
 
 
+_DRAFT_OR_SYNTHESIS_RE = re.compile(
+    r"\b(draft|compose|write\s+a|summarize|summary|compare|find\s+all|reply\s+with|follow[- ]?up)\b",
+    re.I,
+)
+
+
 def select_cascade_model(
     requested_model: str,
     *,
@@ -77,12 +83,18 @@ def select_cascade_model(
     has_warning: bool,
     subgoals_count: int,
 ) -> str:
-    """R042: Adaptive cascade mode ('cascade' alias) routing planning/recovery/synthesis to Hydrogen High
-    and routine intermediate single-tap transitions to fast Hydrogen Low / Helium Low.
+    """R042+: Adaptive cascade modes:
+    - 'cascade-neon': routes Step-0 planning, complex/drafting goals, and error recovery to flagship
+      Gemini 4 Neon (Low ~7s, 0px grounding) and routine intermediate UI steps to fast Gemini 4 Hydrogen (High ~5s).
+    - 'cascade': routes planning/recovery/complex goals to Hydrogen High and routine steps to Hydrogen Low.
     """
+    is_complex_goal = len(goal) >= 95 or subgoals_count >= 2 or bool(_DRAFT_OR_SYNTHESIS_RE.search(goal))
+    if requested_model == "cascade-neon":
+        if step_index == 0 or has_warning or is_complex_goal:
+            return "gemini-4-neon-low"
+        return "gemini-4-hydrogen-high"
     if requested_model != "cascade":
         return requested_model
-    is_complex_goal = len(goal) >= 95 or subgoals_count >= 2
     if step_index == 0 or has_warning or is_complex_goal:
         return "gemini-4-hydrogen-high"
     return "gemini-4-hydrogen-low"

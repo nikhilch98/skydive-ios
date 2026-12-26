@@ -1031,8 +1031,12 @@ private final class ConfirmationNotificationProxy: NSObject, UNUserNotificationC
     }
 
     private func valid(_ f: RemoteDisplayFrame) -> Bool {
+        valid(f, maxAge: 2.5)
+    }
+
+    private func valid(_ f: RemoteDisplayFrame, maxAge: TimeInterval) -> Bool {
         f.metadata.orientation == .portrait && f.image.width == Int(originalSize.width) &&
-            f.image.height == Int(originalSize.height) && (0...2.5).contains(-f.metadata.receivedAt.timeIntervalSinceNow)
+            f.image.height == Int(originalSize.height) && (0...maxAge).contains(-f.metadata.receivedAt.timeIntervalSinceNow)
     }
 
     private func receive(_ bytes: Data, _ model: ProbeModel, arrival: Double) async throws {
@@ -1092,6 +1096,8 @@ private final class ConfirmationNotificationProxy: NSObject, UNUserNotificationC
         var snapshotCutoff: Date?
         var leftSkydiveInBatch = false
         var executedInCurrentBatch = false
+        var previousBatchKind: String?
+        var batchFailedReason: String?
         var batchReply: SessionNote?
 
         func flushReply() {
@@ -1203,8 +1209,19 @@ private final class ConfirmationNotificationProxy: NSObject, UNUserNotificationC
                     guard transition == current, streaming, leftApp == model.backgrounded,
                           frameTime > max(lastAction, shareAfter) else { throw GlideError("Screen changed.") }
                 } else {
-                    // Micro-batch sub-step (e.g. typing chunks or Return right after focusing a field): brief focus settle.
-                    try await Task.sleep(for: .milliseconds(kind == "computer.text" ? 160 : 80), clock: .continuous)
+                    // Micro-batch sub-step: fast cadence between consecutive text chunks (30 ms),
+                    // brief settle after tap before first text chunk (120 ms), or scroll burst spacing (140 ms).
+                    let subDelayMs: Int
+                    if kind == "computer.text" && previousBatchKind == "computer.text" {
+                        subDelayMs = 30
+                    } else if kind == "computer.scroll" && previousBatchKind == "computer.scroll" {
+                        subDelayMs = 140
+                    } else if kind == "computer.text" {
+                        subDelayMs = 120
+                    } else {
+                        subDelayMs = 80
+                    }
+                    try await Task.sleep(for: .milliseconds(subDelayMs), clock: .continuous)
                     guard transition == current, streaming, leftApp == model.backgrounded else {
                         throw GlideError("Screen changed.")
                     }
@@ -1321,9 +1338,12 @@ private final class ConfirmationNotificationProxy: NSObject, UNUserNotificationC
                           let rawKey = (body["key"] as? String)?.lowercased(),
                           ["enter", "return", "backspace", "delete", "clear_field"].contains(rawKey) {
                     cmdIssue = checking ? .safetyCheck : .inputUnavailable
+                    let pressFrameOK = executedInCurrentBatch
+                        ? (model.latestFrame.map { self.valid($0, maxAge: 25.0) } ?? false)
+                        : (model.latestFrame.map { self.valid($0) } == true)
                     guard !checking, leftApp, model.backgrounded, let device,
                           model.session?.id == device.id, model.inputReady,
-                          model.latestFrame.map(valid) == true else {
+                          pressFrameOK else {
                         throw GlideError("Keyboard input unavailable.")
                     }
                     cmdIssue = .deliveryFailed
@@ -1420,16 +1440,18 @@ private final class ConfirmationNotificationProxy: NSObject, UNUserNotificationC
                     }
                     scrollInFlight = kind == "computer.scroll"
                     defer { scrollInFlight = false }
-                    let pace = navigated ? 1.0 : 0.65
+                    let isTyping: Bool = if case .typeText = action { true } else { false }
+                    let pace = navigated ? 1.0 : (isTyping ? 0.36 : 0.65)
                     try await PhoneInputDelivery.deliver(
                         action,
                         settleVertical: kind != "computer.hotkey",
                         contextIsValid: {
-                            self.transition == current && self.streaming && self.leftApp &&
+                            let frameOK = executedInCurrentBatch
+                                ? (model.latestFrame.map { self.valid($0, maxAge: 25.0) } ?? false)
+                                : (Date().timeIntervalSince(self.frameTime) < 2.5 && model.latestFrame.map { self.valid($0) } == true)
+                            return self.transition == current && self.streaming && self.leftApp &&
                                 model.backgrounded && model.inputReady &&
-                                model.session?.id == device.id &&
-                                (executedInCurrentBatch || Date().timeIntervalSince(self.frameTime) < 2.5) &&
-                                model.latestFrame.map(self.valid) == true
+                                model.session?.id == device.id && frameOK
                         },
                         send: { event in
                             try await device.command(CellUseRuntime.nativeCommand(event, width: Int(size.width), height: Int(size.height)))
@@ -1466,26 +1488,33 @@ private final class ConfirmationNotificationProxy: NSObject, UNUserNotificationC
                         display(SessionNote(.progress, verticalScroll ? "Scrolling…" : "Checking screen…"))
                     }
                     if navigated { cursor = GlideCursor(width: cursor.width, height: cursor.height) }
-                    // At ~1.4 FPS PNG capture on Pro Max screens, waiting for two full frame intervals
-                    // in NavigationFeedback burned 2.6s per tap. Wait concisely for the first post-settle frame.
-                    let waitTarget = snapshotCutoff ?? lastAction.addingTimeInterval(tapped ? 0.25 : 0.35)
-                    let timeout = ContinuousClock.now.advanced(by: .milliseconds(1500))
-                    while ContinuousClock.now < timeout && streaming {
-                        if let latest = model.latestFrame,
-                           latest.metadata.orientation == .portrait,
-                           latest.metadata.receivedAt >= waitTarget,
-                           (!leftSkydiveInBatch || leftApp) {
-                            frameTime = latest.metadata.receivedAt
-                            if tapped {
-                                diagnostics.tapFrame(delay: latest.metadata.receivedAt.timeIntervalSince(lastAction))
-                            } else {
-                                diagnostics.navigationFrame(delay: latest.metadata.receivedAt.timeIntervalSince(lastAction))
+                    let nextKind = (index + 1 < updates.count)
+                        ? ((updates[index + 1]["command"] as? [String: Any])?["type"] as? String)
+                        : nil
+                    let isScrollBurstMiddle = (kind == "computer.scroll" && nextKind == "computer.scroll")
+                    if !isScrollBurstMiddle {
+                        // At ~1.4 FPS PNG capture on Pro Max screens, waiting for two full frame intervals
+                        // in NavigationFeedback burned 2.6s per tap. Wait concisely for the first post-settle frame.
+                        let waitTarget = snapshotCutoff ?? lastAction.addingTimeInterval(tapped ? 0.25 : 0.35)
+                        let timeout = ContinuousClock.now.advanced(by: .milliseconds(1500))
+                        while ContinuousClock.now < timeout && streaming {
+                            if let latest = model.latestFrame,
+                               latest.metadata.orientation == .portrait,
+                               latest.metadata.receivedAt >= waitTarget,
+                               (!leftSkydiveInBatch || leftApp) {
+                                frameTime = latest.metadata.receivedAt
+                                if tapped {
+                                    diagnostics.tapFrame(delay: latest.metadata.receivedAt.timeIntervalSince(lastAction))
+                                } else {
+                                    diagnostics.navigationFrame(delay: latest.metadata.receivedAt.timeIntervalSince(lastAction))
+                                }
+                                break
                             }
-                            break
+                            try? await Task.sleep(for: .milliseconds(40), clock: .continuous)
                         }
-                        try? await Task.sleep(for: .milliseconds(40), clock: .continuous)
                     }
                 }
+                previousBatchKind = kind
             } catch {
                 try Task.checkCancellation()
                 cancelContact()
@@ -1501,6 +1530,25 @@ private final class ConfirmationNotificationProxy: NSObject, UNUserNotificationC
                 )
                 if cmdIssue != .oldView { failedInputs += 1 }
                 receipt["status"] = "failed"
+                receipts[id] = receipt
+                actionCommandIDs.append(id)
+                if !leftApp || !model.backgrounded {
+                    batchFailedReason = "paused_in_skydive"
+                } else {
+                    batchFailedReason = cmdIssue.rawValue
+                }
+                // Abort remaining micro-batch commands (e.g. orphaned text chunks or submit/tap_after) so we never
+                // type a garbled tail onto a failed prefix, while acknowledging the final batch command_id cleanly.
+                for rem in updates.dropFirst(index + 1) {
+                    if let remID = rem["command_id"] as? String, !remID.isEmpty,
+                       let remBody = rem["command"] as? [String: Any],
+                       let remKind = remBody["type"] as? String,
+                       remKind != "computer.ink", remKind != "computer.annotations.clear" {
+                        receipts[remID] = ["command_id": remID, "status": "failed"]
+                        actionCommandIDs.append(remID)
+                    }
+                }
+                break
             }
 
             receipts[id] = receipt
@@ -1515,7 +1563,7 @@ private final class ConfirmationNotificationProxy: NSObject, UNUserNotificationC
                 newerThan: snapshotCutoff,
                 requireOutside: leftSkydiveInBatch
             ) {
-                try await sendJSON([
+                var ackPayload: [String: Any] = [
                     "type": "computer.command.acknowledged",
                     "event_id": replyID,
                     "command_id": lastCmdID,
@@ -1524,7 +1572,12 @@ private final class ConfirmationNotificationProxy: NSObject, UNUserNotificationC
                     "height": snap.height,
                     "mime_type": "image/jpeg",
                     "image": snap.b64,
-                ])
+                ]
+                if let batchFailedReason {
+                    ackPayload["failed"] = true
+                    ackPayload["failure_reason"] = batchFailedReason
+                }
+                try await sendJSON(ackPayload)
                 diagnostics.sentReply(id: replyID, at: sent)
             }
         }

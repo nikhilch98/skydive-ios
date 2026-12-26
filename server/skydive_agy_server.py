@@ -128,6 +128,7 @@ class LiveTurnState:
     subgoals: list[dict[str, str]] = field(default_factory=list)
     completion_verified: bool = False
     approved_sensitive_points: list[tuple[int, int]] = field(default_factory=list)
+    approved_typed_texts: set[str] = field(default_factory=set)
     just_executed_confirmed: bool = False
     keyboard_state: KeyboardState = field(default_factory=lambda: KeyboardState(False, 1000, 0.0))
     reflex_completion_msg: str | None = None
@@ -166,7 +167,18 @@ class LiveSessionHandler:
         self.judge_mode = "smart"
         self.turn: LiveTurnState | None = None
         self.suspended_turn: LiveTurnState | None = None
+        self.active_app: str | None = self._infer_recent_app()
         self._plan_task: asyncio.Task[None] | None = None
+
+    def _infer_recent_app(self) -> str | None:
+        from server.acp_bridge import DIRECT_LAUNCH_APPS
+
+        for ep in reversed(self.episodic.turns):
+            low = str(ep.goal or "").lower()
+            for app in DIRECT_LAUNCH_APPS:
+                if app in low:
+                    return app
+        return None
 
     async def run(self) -> None:
         try:
@@ -363,6 +375,19 @@ class LiveSessionHandler:
                 )
                 await self.ws.send_json({"type": "computer.turn.completed", "turn_id": turn.turn_id})
                 return
+            if msg.get("failed"):
+                fail_reason = str(msg.get("failure_reason") or "delivery_failed")[:48]
+                if fail_reason == "paused_in_skydive" or not outside:
+                    turn.steer_notice = (
+                        "ACTION_NOT_DELIVERED (still inside Skydive UI): Call open_app(<app>) or press home first "
+                        "to switch to the target app before tapping or typing."
+                    )
+                else:
+                    turn.steer_notice = (
+                        f"ACTION_FAILED (reason={fail_reason}): The previous command did not complete cleanly. "
+                        "Inspect the current screenshot and retry cleanly (use clear_first:true if text looks partial)."
+                    )
+                print(f"[turn {turn.turn_id}] client reported failed batch (reason={fail_reason}, outside={outside})", flush=True)
             await self.ws.send_json({"type": "computer.label.updated", "title": "Checking screen…"})
             self._plan_task = asyncio.create_task(
                 self._plan_and_dispatch(turn, image=image, mime=mime, width=width, height=height, outside=outside)
@@ -470,6 +495,8 @@ class LiveSessionHandler:
                 user_memory_context=self.memory_store.format_for_prompt(turn.goal),
                 subgoals_context=turn.format_subgoals(),
                 extra_flags=kb_state.format_flag(),
+                recent_app=self.active_app,
+                approved_typed_texts=turn.approved_typed_texts,
                 model=self.model,
                 allow_quick_launch=self.allow_quick_launch,
                 allow_alarm_shortcut=self.allow_alarm_shortcut,
@@ -606,6 +633,8 @@ class LiveSessionHandler:
         cmds = decision.commands or ([decision.command] if decision.command is not None else [])
         if not cmds:
             return
+        if decision.action in ("open_app", "quick_launch") and decision.app_name:
+            self.active_app = decision.app_name.lower()
         if turn.keyboard_state.visible:
             for c in cmds:
                 if c.get("type") == "computer.click":
