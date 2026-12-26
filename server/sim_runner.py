@@ -171,9 +171,9 @@ class SimulatorLiveSession:
         assert self.reader is not None
         res = TurnRunResult(goal=goal)
         t_start = time.perf_counter()
-        last_step_sent = t_start
 
         snap = await asyncio.to_thread(sim_get, "/screenshot")
+        last_step_sent = time.perf_counter()
         await self.send_json(
             {
                 "type": "turn.start",

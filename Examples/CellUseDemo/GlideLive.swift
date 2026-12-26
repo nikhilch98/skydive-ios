@@ -125,6 +125,8 @@ private final class ConfirmationNotificationProxy: NSObject, UNUserNotificationC
     private var localConfirmContinuation: CheckedContinuation<Bool, Never>?
     private var sentVideoFrames = 0
     private var currentGoal = ""
+    private var lastSubmittedUtterance: (text: String, at: Double) = ("", -Double.infinity)
+    private(set) var hasSuspendedTask = false
 
     var pushToTalkMode: Bool {
         SpeechPreferences.pushToTalkEnabled
@@ -136,12 +138,36 @@ private final class ConfirmationNotificationProxy: NSObject, UNUserNotificationC
 
     private static let stopCommandPhrases: Set<String> = [
         "stop", "stop!", "stop.", "cancel", "cancel!", "cancel.",
-        "abort", "halt", "pause task", "stop task", "never mind", "nevermind", "wait stop"
+        "abort", "halt", "stop task", "never mind", "nevermind", "wait stop"
+    ]
+    private static let pauseTaskPhrases: Set<String> = [
+        "hold on", "hold on a second", "wait a second", "pause task", "wait a moment"
+    ]
+    private static let resumeTaskPhrases: Set<String> = [
+        "continue", "resume", "resume task", "go ahead", "keep going", "carry on"
+    ]
+    private static let statusQueryPhrases: Set<String> = [
+        "status", "what have you found so far", "where are we", "progress", "what did you find so far"
     ]
 
     static func isStopIntent(_ text: String) -> Bool {
-        let norm = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let norm = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().trimmingCharacters(in: .punctuationCharacters)
         return stopCommandPhrases.contains(norm)
+    }
+
+    static func isPauseTaskIntent(_ text: String) -> Bool {
+        let norm = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().trimmingCharacters(in: .punctuationCharacters)
+        return pauseTaskPhrases.contains(norm)
+    }
+
+    static func isResumeTaskIntent(_ text: String) -> Bool {
+        let norm = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().trimmingCharacters(in: .punctuationCharacters)
+        return resumeTaskPhrases.contains(norm)
+    }
+
+    static func isStatusQueryIntent(_ text: String) -> Bool {
+        let norm = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().trimmingCharacters(in: .punctuationCharacters)
+        return statusQueryPhrases.contains(norm)
     }
 
     static var disconnectVPNOnStop: Bool {
@@ -312,11 +338,47 @@ private final class ConfirmationNotificationProxy: NSObject, UNUserNotificationC
     private func handleUserUtteranceOrGoal(_ raw: String) async {
         let goal = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard streaming, !goal.isEmpty, pendingConfirmation == nil else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if goal.caseInsensitiveCompare(lastSubmittedUtterance.text) == .orderedSame && (now - lastSubmittedUtterance.at) < 1.2 {
+            return
+        }
+        lastSubmittedUtterance = (goal, now)
         speech.interruptSpeaking()
         if Self.isStopIntent(goal) {
+            hasSuspendedTask = false
             interruptActiveTurn()
             return
         }
+        if Self.isPauseTaskIntent(goal), turnBusy {
+            cancelContact()
+            turnBusy = false
+            hasSuspendedTask = true
+            refreshSpeechGate()
+            message = "Task paused. Say “continue” when ready."
+            try? await sendJSON(["type": "turn.pause_task"])
+            return
+        }
+        if Self.isResumeTaskIntent(goal), hasSuspendedTask, !turnBusy {
+            guard let snap = await snapshotCurrentFramePayload() else { return }
+            hasSuspendedTask = false
+            turnBusy = true
+            refreshSpeechGate()
+            message = "Resuming paused task…"
+            try? await sendJSON([
+                "type": "turn.resume_task",
+                "outside": snap.outside,
+                "width": snap.width,
+                "height": snap.height,
+                "mime_type": "image/jpeg",
+                "image": snap.b64,
+            ])
+            return
+        }
+        if Self.isStatusQueryIntent(goal) {
+            try? await sendJSON(["type": "turn.status_query"])
+            return
+        }
+        hasSuspendedTask = false
         if turnBusy {
             await steerTurn(newGoal: goal)
         } else {
@@ -1288,11 +1350,14 @@ private final class ConfirmationNotificationProxy: NSObject, UNUserNotificationC
                         var ny = rawNY
                         checking = true
                         if let targetLabel = body["target_label"] as? String, !targetLabel.isEmpty {
+                            let postRelocate = (body["post_type_snap"] as? Bool) ?? false
                             let snapped = await ClientSafetyGate.snapTapToOCRLabel(
                                 image: cg,
                                 normalizedX: nx,
                                 normalizedY: ny,
-                                targetLabel: targetLabel
+                                targetLabel: targetLabel,
+                                keyboardOpen: ((body["keyboard_open"] as? Bool) ?? false) || postRelocate,
+                                postTypeRelocate: postRelocate
                             )
                             if snapped.snapped {
                                 nx = snapped.x

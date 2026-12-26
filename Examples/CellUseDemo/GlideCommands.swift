@@ -102,10 +102,15 @@ struct GlideCursor {
             let b = try axis(command["y"],y,height)
             x = a; y = b
             if command["type"] as? String == "computer.move" { return nil }
+            let clicks = (command["count"] ?? command["clicks"]) as? Int ?? 1
             guard let a, let b, (command["button"] as? String ?? "left") == "left",
-                  ((command["count"] ?? command["clicks"]) as? Int ?? 1) == 1,
+                  (clicks == 1 || clicks == 2),
                   (0.055...0.95).contains(b/Double(height)) else { throw invalid }
             return .tap(x:a/Double(width),y:b/Double(height))
+        case "computer.dismiss_keyboard":
+            return .swipe(fromX:0.5,fromY:0.61,toX:0.5,toY:0.91,duration:0.26)
+        case "computer.navigate_back":
+            return .swipe(fromX:0.03,fromY:0.48,toX:0.76,toY:0.48,duration:0.28)
         case "computer.drag","computer.hold":
             let button = (command["button"] ?? command["key"]) as? String
             guard button == "left" || (button == nil && command["type"] as? String == "computer.drag") else { throw invalid }

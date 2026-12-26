@@ -17,11 +17,22 @@ from pathlib import Path
 from typing import Any, Callable
 
 from server.image_crop import annotate_ruler_ticks_b64, crop_target_jpeg_b64
+from server.model_cascade import (
+    compress_step_history,
+    repair_and_parse_json,
+    select_cascade_model,
+)
+from server.security_redteam import (
+    check_hardened_label_risk,
+    check_hardened_typed_text_risk,
+    normalize_security_text,
+)
 
 DEFAULT_MODEL = "gemini-4-hydrogen-high"
 JUDGE_MODEL = "gemini-helium-low"
 SUPPORTED_MODELS: list[dict[str, str]] = [
     {"id": "gemini-4-hydrogen-high", "label": "Gemini 4 Hydrogen (High · Default)"},
+    {"id": "cascade", "label": "Adaptive Cascade (Hydrogen High + Fast Lane)"},
     {"id": "gemini-4-hydrogen-medium", "label": "Gemini 4 Hydrogen (Medium)"},
     {"id": "gemini-4-hydrogen-low", "label": "Gemini 4 Hydrogen (Low)"},
     {"id": "gemini-helium-low", "label": "Gemini Helium (Low)"},
@@ -36,6 +47,8 @@ FAMILY_ALIASES: dict[str, str] = {
     "": DEFAULT_MODEL,
     "default": DEFAULT_MODEL,
     "hydrogen-high": "gemini-4-hydrogen-high",
+    "cascade": "cascade",
+    "adaptive": "cascade",
     "hydrogen": "gemini-4-hydrogen-high",
     "gemini-4-hydrogen": "gemini-4-hydrogen-high",
     "hydrogen-low": "gemini-4-hydrogen-low",
@@ -92,9 +105,11 @@ SECURITY RULES:
 COMPACT JSON ACTIONS (include only needed fields):
 - Direct open app (FASTEST — 1 step! Use whenever quick_launch_enabled is true for any supported app instead of Home+Spotlight!):
   {"action":"open_app","app":"settings"|"safari"|"calendar"|"reminders"|"contacts"|"messages"|"files"|"photos"|"mail"|"notes"|"shortcuts"|"camera"|"clock"|"spotify"|"maps"|"swiggy"|"zomato"|"whatsapp"|"youtube"|"gmail"|"uber"|"chrome"|"slack"|"workbench"}
-- Atomic Tap + Type (FASTEST for text inputs — focuses field, optionally clears old text, types up to 160 ASCII chars, optionally presses Return in ONE step!):
-  {"action":"tap_and_type","x":<num>,"y":<num>,"text":"<ASCII <=160 chars>","clear_first":false,"submit":false,"target_label":"<field>"}
+- Atomic Tap + Type (FASTEST for text inputs — focuses field, optionally clears old text, types up to 160 ASCII chars, optionally presses Return OR taps a commit button like Apply/Save in ONE step!):
+  {"action":"tap_and_type","x":<num>,"y":<num>,"text":"<ASCII <=160 chars>","clear_first":false,"submit":false,"tap_after":{"x":<num>,"y":<num>,"target_label":"<btn>"},"target_label":"<field>"}
 - Tap: {"action":"click","x":<num>,"y":<num>,"target_label":"<visible control name>","status":"<1-3 words>"}
+- Navigate Back (universal iOS left-edge back gesture): {"action":"navigate_back"}
+- Dismiss Keyboard (when keyboard_visible=true blocks lower controls without submitting): {"action":"dismiss_keyboard"}
 - Scroll: {"action":"scroll","direction":"down"|"up"|"left"|"right","amount":"fine"|"normal"|"large"}
 - Swipe: {"action":"drag","x":<num>,"y":<num>,"to_x":<num>,"to_y":<num>}
 - Type (already focused field): {"action":"text","text":"<ASCII <=160 chars>","clear_first":false,"submit":false,"target_label":"<field>"}
@@ -116,6 +131,7 @@ RULES:
 - Use USER_MEMORIES and RECENT_SESSION_TURNS when answering follow-ups or applying remembered user preferences.
 - PREFER {"action":"open_app","app":"..."} to launch or switch between supported apps in 1 step instead of pressing Home + Spotlight!
 - PREFER {"action":"tap_and_type",...} whenever entering text into an unfocused input field so focus + typing happen in 1 step!
+- iOS 27 LIQUID GLASS PATTERNS: Forms (Contacts/Reminders/Calendar) often save via a top-right checkmark icon (x~910, y~85) instead of 'Done' text; Safari & Contacts search bars float near bottom (y~890..925); use {"action":"navigate_back"} to pop back in Settings/Files/NavigationStacks; tap 'Don't Allow' on unsolicited Location prompts.
 - Pay attention to LAST_STEP_FEEDBACK: if it warns NO_CHANGE_WARNING or STUCK_LOOP_ALERT, do NOT tap the exact same coordinate again—dismiss any blocking modal/popup, adjust coordinates, or scroll.
 - If outside_skydive is false: use open_app (if supported and quick_launch_enabled) or {"action":"press","key":"home"} once to leave Skydive. Never tap Skydive controls.
 - TO OPEN AN UNLISTED APP (not in open_app list):
@@ -543,7 +559,11 @@ class SanitizedStep:
         if not isinstance(item, dict):
             return None
         action = str(item.get("action") or "").strip().lower()
-        if action not in {"click", "tap", "scroll", "drag", "hold", "text", "type", "tap_and_type", "press", "hotkey", "quick_launch", "open_app", "shortcut", "wait"}:
+        if action not in {
+            "click", "tap", "scroll", "drag", "hold", "text", "type", "tap_and_type",
+            "press", "hotkey", "quick_launch", "open_app", "shortcut", "wait",
+            "dismiss_keyboard", "navigate_back",
+        }:
             return None
         norm = "click" if action == "tap" else ("text" if action == "type" else action)
         raw_app = str(item.get("app") or "").strip().lower()
@@ -586,29 +606,14 @@ class PlannedDecision:
 
 
 def extract_json_object(raw: str) -> dict[str, Any]:
-    cleaned = raw.strip()
-    if cleaned.startswith("```"):
-        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.I)
-        cleaned = re.sub(r"\s*```$", "", cleaned)
-    try:
-        obj = json.loads(cleaned)
-        if isinstance(obj, dict):
-            return obj
-    except ValueError:
-        pass
-    match = _JSON_OBJ_RE.search(cleaned)
-    if match:
-        try:
-            obj = json.loads(match.group(0))
-            if isinstance(obj, dict):
-                return obj
-        except ValueError:
-            pass
+    repaired = repair_and_parse_json(raw)
+    if repaired is not None:
+        return repaired
     raise BridgeError("model response did not contain a valid JSON action object")
 
 
 def classify_action_risk(raw_obj: dict[str, Any], action: str) -> tuple[bool, str | None]:
-    """Deterministic safety gate catching high-risk actions in < 0.05 ms."""
+    """Deterministic safety gate catching high-risk actions (including Unicode homoglyphs & zero-width splits) in < 0.08 ms."""
     if bool(raw_obj.get("requires_confirmation")):
         reason = str(raw_obj.get("confirm_reason") or "Model flagged this action for user confirmation.").strip()[:180]
         return True, reason
@@ -619,15 +624,14 @@ def classify_action_risk(raw_obj: dict[str, Any], action: str) -> tuple[bool, st
     target_label = str(raw_obj.get("target_label") or "")
     status = str(raw_obj.get("status") or "")
     combined_label = f"{target_label} {status}".strip()
-    if action in ("click", "hold", "drag", "text", "tap_and_type", "press") and _RISKY_LABEL_RE.search(combined_label):
-        matched = _RISKY_LABEL_RE.search(combined_label)
-        word = matched.group(1) if matched else "sensitive control"
-        return True, f"Target touches a sensitive action ('{word}'). Confirm on iPhone before continuing."
+    if action in ("click", "hold", "drag", "text", "tap_and_type", "press"):
+        if label_risk := check_hardened_label_risk(combined_label):
+            return True, label_risk
 
     if action in ("text", "tap_and_type"):
         typed = str(raw_obj.get("text") or "")
-        if _RISKY_TEXT_RE.search(typed):
-            return True, "Typed text contains a URL scheme or sensitive numeric sequence."
+        if text_risk := check_hardened_typed_text_risk(typed):
+            return True, text_risk
 
     return False, None
 
@@ -805,6 +809,28 @@ def normalize_decision(
             legacy_agent_step={"action": "done", "reason": "Shortcut requires live session"},
         )
 
+    if action == "dismiss_keyboard":
+        cmd = {"type": "computer.dismiss_keyboard"}
+        return PlannedDecision(
+            action="dismiss_keyboard",
+            command=cmd,
+            commands=[cmd],
+            status=status or "Hiding keyboard",
+            sanitized_step=SanitizedStep(action="dismiss_keyboard"),
+            legacy_agent_step={"action": "scroll", "direction": "up"},
+        )
+
+    if action == "navigate_back":
+        cmd = {"type": "computer.navigate_back"}
+        return PlannedDecision(
+            action="navigate_back",
+            command=cmd,
+            commands=[cmd],
+            status=status or "Going back",
+            sanitized_step=SanitizedStep(action="navigate_back"),
+            legacy_agent_step={"action": "wait"},
+        )
+
     if action == "tap_and_type":
         px = scale_coord(raw_obj.get("x"), width, norm1000=norm1000)
         py = scale_coord(raw_obj.get("y"), height, norm1000=norm1000)
@@ -821,6 +847,25 @@ def normalize_decision(
         if target_label:
             click_cmd["target_label"] = target_label
         all_cmds = [click_cmd, *_build_typing_commands(chunks, clear_first=clear_first, submit=submit)]
+        # R006: Optional atomic follow-up button click (e.g., 'Apply' next to coupon field) in the same micro-batch!
+        tap_after = raw_obj.get("tap_after")
+        if isinstance(tap_after, dict) and isinstance(tap_after.get("x"), (int, float)) and isinstance(tap_after.get("y"), (int, float)):
+            ax = scale_coord(tap_after["x"], width, norm1000=norm1000)
+            ay = max(int(height * 0.06), min(int(height * 0.94), scale_coord(tap_after["y"], height, norm1000=norm1000)))
+            after_label = str(tap_after.get("target_label") or "").strip()[:60]
+            if after_label and _RISKY_LABEL_RE.search(after_label):
+                risky = True
+                reason = f"Follow-up tap '{after_label}' touches a sensitive control."
+            after_cmd: dict[str, Any] = {
+                "type": "computer.click",
+                "button": "left",
+                "x": ax,
+                "y": ay,
+                "post_type_snap": True,
+            }
+            if after_label:
+                after_cmd["target_label"] = after_label
+            all_cmds.append(after_cmd)
         preview = ascii_clean if len(ascii_clean) <= 28 else ascii_clean[:25] + "..."
         return PlannedDecision(
             action="tap_and_type",
@@ -1059,8 +1104,11 @@ class AntigravityPlanner:
     async def warm_pool(self, model: str | None = None) -> None:
         """Pre-create ready `session/new` + `session/set_model` slots ahead of user speech."""
         client = await self.ensure_client()
-        primary = resolve_model(model)
+        resolved = resolve_model(model)
+        primary = DEFAULT_MODEL if resolved == "cascade" else resolved
         targets = {primary, JUDGE_MODEL}
+        if resolved == "cascade":
+            targets.add("gemini-4-hydrogen-low")
         for mid in targets:
             self._trigger_replenish(client, mid)
 
@@ -1267,6 +1315,7 @@ class AntigravityPlanner:
         episodic_context: str = "",
         user_memory_context: str = "",
         subgoals_context: str = "",
+        extra_flags: str = "",
         model: str | None = None,
         allow_quick_launch: bool = True,
         allow_alarm_shortcut: bool = False,
@@ -1283,7 +1332,16 @@ class AntigravityPlanner:
         if len(raw_bytes) < 32 or len(raw_bytes) > 12 * 1024 * 1024:
             raise BridgeError("screenshot size out of bounds")
 
-        model_id = resolve_model(model)
+        requested_model = resolve_model(model)
+        has_warn = "WARNING" in step_feedback or "ALERT" in step_feedback or "AUDIT" in step_feedback
+        sg_count = subgoals_context.count("[") if subgoals_context else 0
+        model_id = select_cascade_model(
+            requested_model,
+            goal=goal,
+            step_index=len(history),
+            has_warning=has_warn,
+            subgoals_count=sg_count,
+        )
         norm1000 = not model_id.startswith("claude-")
         coord_rule = (
             "COORDS: 0..1000 grid ((0,0)=top-left, (1000,1000)=bottom-right)."
@@ -1291,7 +1349,7 @@ class AntigravityPlanner:
             else f"COORDS: pixels ({width}x{height}), (0,0)=top-left."
         )
 
-        history_lines = "\n".join(step.summary(i + 1) for i, step in enumerate(history[-14:])) or "None"
+        history_lines = compress_step_history(history, keep_recent=8)
         feedback_line = f"LAST_STEP_FEEDBACK: {step_feedback}\n" if step_feedback else ""
         mem_lines = (
             f"USER_MEMORIES (trusted long-term): {user_memory_context or 'None'}\n"
@@ -1299,12 +1357,13 @@ class AntigravityPlanner:
             f"WORKING_SCRATCHPAD (current task): {working_memory_context or 'Empty'}\n"
             f"SUBGOAL_CHECKLIST: {subgoals_context or 'Single-step or not yet decomposed'}\n"
         )
+        extra_flag_suffix = f", {extra_flags}" if extra_flags else ""
         turn_context = (
             f"{SYSTEM_INSTRUCTIONS}\n"
             f"{coord_rule}\n"
             f"FLAGS: outside_skydive={str(outside_skydive).lower()}, "
             f"quick_launch_enabled={str(allow_quick_launch).lower()}, "
-            f"alarm_shortcut_enabled={str(allow_alarm_shortcut).lower()}\n"
+            f"alarm_shortcut_enabled={str(allow_alarm_shortcut).lower()}{extra_flag_suffix}\n"
             f"{mem_lines}"
             f"PRIOR STEPS:\n{history_lines}\n"
             f"{feedback_line}"

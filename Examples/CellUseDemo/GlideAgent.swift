@@ -7,9 +7,14 @@ enum GlideCommand {
         let raw = command.trimmingCharacters(in: .whitespacesAndNewlines)
         let words = raw.lowercased().trimmingCharacters(in: .punctuationCharacters)
         switch words {
-        case "scroll down", "scroll up":
-            let start = words == "scroll down" ? 0.73 : 0.32
-            return .swipe(fromX: 0.5, fromY: start, toX: 0.5, toY: 1.05 - start, duration: 0.5)
+        case "scroll down", "page down":
+            return .swipe(fromX: 0.5, fromY: 0.73, toX: 0.5, toY: 1.05 - 0.73, duration: 0.5)
+        case "scroll up", "page up":
+            return .swipe(fromX: 0.5, fromY: 0.32, toX: 0.5, toY: 1.05 - 0.32, duration: 0.5)
+        case "go back", "navigate back":
+            return .swipe(fromX: 0.03, fromY: 0.48, toX: 0.76, toY: 0.48, duration: 0.28)
+        case "hide keyboard", "dismiss keyboard":
+            return .swipe(fromX: 0.5, fromY: 0.61, toX: 0.5, toY: 0.91, duration: 0.26)
         default:
             guard raw.lowercased().hasPrefix("type ") else { return nil }
             let action = PhoneAction.typeText(String(raw.dropFirst(5)))

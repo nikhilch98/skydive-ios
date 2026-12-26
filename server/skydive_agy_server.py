@@ -33,6 +33,8 @@ from server.acp_bridge import (
     make_ink_command,
     resolve_model,
 )
+from server.keyboard_awareness import KeyboardState, detect_ios_keyboard
+from server.local_reflex import try_local_reflex
 from server.memory_store import (
     PersistentMemoryStore,
     SessionEpisodicMemory,
@@ -43,6 +45,7 @@ from server.screen_diff import (
     compute_screen_fingerprint,
     diff_fingerprints,
 )
+from server.scroll_tracker import analyze_scroll_and_loading
 from server.ws_proto import (
     HttpRequest,
     ProtocolError,
@@ -126,6 +129,8 @@ class LiveTurnState:
     completion_verified: bool = False
     approved_sensitive_points: list[tuple[int, int]] = field(default_factory=list)
     just_executed_confirmed: bool = False
+    keyboard_state: KeyboardState = field(default_factory=lambda: KeyboardState(False, 1000, 0.0))
+    reflex_completion_msg: str | None = None
 
     def format_subgoals(self) -> str:
         if not self.subgoals:
@@ -153,12 +158,14 @@ class LiveSessionHandler:
         self.ws = ws
         self.planner = planner
         self.memory_store = memory_store
-        self.episodic = SessionEpisodicMemory(maxlen=6)
+        ep_path = memory_store.path.parent / "episodes.json"
+        self.episodic = SessionEpisodicMemory(maxlen=6, persist_path=ep_path)
         self.model = default_model
         self.allow_quick_launch = True
         self.allow_alarm_shortcut = False
         self.judge_mode = "smart"
         self.turn: LiveTurnState | None = None
+        self.suspended_turn: LiveTurnState | None = None
         self._plan_task: asyncio.Task[None] | None = None
 
     async def run(self) -> None:
@@ -199,6 +206,50 @@ class LiveSessionHandler:
                 await self.ws.send_json({"type": "error", "error": {"code": "authentication_error", "message": str(exc)}})
                 return
             await self.ws.send_json({"type": "session.ready", "model": self.model, "judge_mode": self.judge_mode})
+            return
+
+        if mtype == "turn.pause_task":
+            self._cancel_plan()
+            if self.turn is not None:
+                self.turn.awaiting_command_id = None
+                self.suspended_turn = self.turn
+                self.turn = None
+                await self.ws.send_json(make_ink_command("Paused current task. Say 'continue' when ready to resume."))
+                await self.ws.send_json({"type": "computer.turn.completed", "paused_task": True})
+            return
+
+        if mtype == "turn.resume_task":
+            self._cancel_plan()
+            image = str(msg.get("image") or "")
+            width = int(msg.get("width") or 0)
+            height = int(msg.get("height") or 0)
+            outside = bool(msg.get("outside", True))
+            mime = str(msg.get("mime_type") or "image/jpeg")
+            if self.suspended_turn is None or not image or width <= 0 or height <= 0:
+                await self.ws.send_json(make_ink_command("[help] No paused task to resume. Tell me what you'd like to do."))
+                await self.ws.send_json({"type": "computer.turn.completed"})
+                return
+            turn = self.suspended_turn
+            self.suspended_turn = None
+            turn.steer_notice = "TASK_RESUMED: User resumed this paused task on the current screen. Continue from WORKING_SCRATCHPAD and SUBGOAL_CHECKLIST."
+            self.turn = turn
+            await self.ws.send_json({"type": "computer.label.updated", "title": "Resuming task…"})
+            self._plan_task = asyncio.create_task(
+                self._plan_and_dispatch(turn, image=image, mime=mime, width=width, height=height, outside=outside)
+            )
+            return
+
+        if mtype == "turn.status_query":
+            active = self.turn or self.suspended_turn
+            if active is None:
+                summary = "No task is currently active."
+            else:
+                facts = active.scratchpad.format_for_prompt(max_chars=220)
+                sgs = active.format_subgoals() or f"Step {active.steps_executed} of '{active.goal[:70]}'"
+                summary = f"Progress: {sgs}. Facts collected: {facts}."
+            await self.ws.send_json(make_ink_command(summary))
+            if self.turn is None:
+                await self.ws.send_json({"type": "computer.turn.completed"})
             return
 
         if mtype in ("turn.cancel", "turn.interrupt", "session.pause"):
@@ -242,9 +293,9 @@ class LiveSessionHandler:
                 turn.subgoals = []
                 turn.completion_verified = False
                 turn.steer_notice = (
-                    f"USER_INTERRUPT_STEER: User interrupted previous request ('{prev_goal[:80]}') "
-                    "and redirected to the new USER GOAL! Pivot immediately from the current screen; "
-                    "retain any useful facts already in WORKING_SCRATCHPAD."
+                    f"USER_INTERRUPT_STEER: User interrupted PREVIOUS_GOAL ('{prev_goal[:110]}') "
+                    f"and updated to NEW_GOAL ('{new_goal[:110]}'). Resolve any relative words ('instead', 'that one', "
+                    "'skip that') against PREVIOUS_GOAL and WORKING_SCRATCHPAD, and pivot immediately from the current screen."
                 )
                 print(
                     f"[turn {turn.turn_id}] steered mid-flight -> '{new_goal[:80]}' "
@@ -296,6 +347,14 @@ class LiveSessionHandler:
             mime = str(msg.get("mime_type") or "image/jpeg")
             if not image or width <= 0 or height <= 0:
                 # Non-action ink acknowledgement or missing frame
+                return
+            if turn.reflex_completion_msg:
+                done_msg = turn.reflex_completion_msg
+                turn.reflex_completion_msg = None
+                self.episodic.record_turn(turn.goal, done_msg, turn.scratchpad.items)
+                self.turn = None
+                await self.ws.send_json(make_ink_command(done_msg))
+                await self.ws.send_json({"type": "computer.turn.completed", "turn_id": turn.turn_id})
                 return
             if turn.steps_executed >= MAX_STEPS_PER_TURN:
                 self.turn = None
@@ -362,8 +421,40 @@ class LiveSessionHandler:
             elif turn.history:
                 diff = diff_fingerprints(turn.last_fingerprint, curr_fp)
                 step_feedback = build_step_feedback(turn.history, diff, width=width, height=height)
+                scroll_rep = analyze_scroll_and_loading(turn.last_fingerprint, curr_fp, turn.history)
+                scroll_fb = scroll_rep.format_feedback()
+                if scroll_fb:
+                    step_feedback = f"{step_feedback} {scroll_fb}".strip()
+            kb_state = detect_ios_keyboard(curr_fp, turn.last_fingerprint, turn.history)
+            turn.keyboard_state = kb_state
             if curr_fp is not None:
                 turn.last_fingerprint = curr_fp
+
+            # Epoch 4 (R031-R040): < 1 ms Deterministic Local Reflex & Step-1 App Pre-Execution!
+            if not turn.completion_verified and turn.steps_executed == 0:
+                reflex = try_local_reflex(
+                    turn.goal,
+                    outside_skydive=outside,
+                    steps_executed=turn.steps_executed,
+                    allow_quick_launch=self.allow_quick_launch,
+                )
+                if reflex is not None:
+                    print(f"[turn {turn.turn_id}] 0ms local reflex ({reflex.reflex_kind})", flush=True)
+                    rdec = reflex.decision
+                    if rdec.save_user_memory:
+                        self.memory_store.try_record_from_model_turn(
+                            rdec.save_user_memory,
+                            trusted_user_goal=turn.goal,
+                        )
+                    if rdec.note_text is not None:
+                        self.episodic.record_turn(turn.goal, rdec.note_text, turn.scratchpad.items)
+                        self.turn = None
+                        await self.ws.send_json(make_ink_command(rdec.note_text))
+                        await self.ws.send_json({"type": "computer.turn.completed", "turn_id": turn.turn_id})
+                        return
+                    turn.reflex_completion_msg = reflex.completion_message if reflex.complete_after_ack else None
+                    await self._dispatch_approved_action(turn, rdec)
+                    return
 
             decision = await self.planner.plan_step(
                 goal=turn.goal,
@@ -378,6 +469,7 @@ class LiveSessionHandler:
                 episodic_context=self.episodic.format_for_prompt(),
                 user_memory_context=self.memory_store.format_for_prompt(turn.goal),
                 subgoals_context=turn.format_subgoals(),
+                extra_flags=kb_state.format_flag(),
                 model=self.model,
                 allow_quick_launch=self.allow_quick_launch,
                 allow_alarm_shortcut=self.allow_alarm_shortcut,
@@ -514,8 +606,14 @@ class LiveSessionHandler:
         cmds = decision.commands or ([decision.command] if decision.command is not None else [])
         if not cmds:
             return
+        if turn.keyboard_state.visible:
+            for c in cmds:
+                if c.get("type") == "computer.click":
+                    c["keyboard_open"] = True
         if decision.status:
-            await self.ws.send_json({"type": "computer.label.updated", "title": decision.status})
+            done_cnt = sum(1 for sg in turn.subgoals if sg.get("status") == "done")
+            progress_prefix = f"{done_cnt}/{len(turn.subgoals)} · " if len(turn.subgoals) >= 2 else ""
+            await self.ws.send_json({"type": "computer.label.updated", "title": f"{progress_prefix}{decision.status}"[:80]})
         if decision.sanitized_step is not None:
             turn.history.append(decision.sanitized_step)
         turn.steps_executed += 1

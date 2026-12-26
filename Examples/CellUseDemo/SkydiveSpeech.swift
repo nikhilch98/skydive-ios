@@ -242,8 +242,36 @@ private final class SynthDelegateProxy: NSObject, AVSpeechSynthesizerDelegate, @
         commitUtterance(text)
     }
 
+    static func formatTextForSpeech(_ raw: String) -> String {
+        var s = raw
+            .replacingOccurrences(of: "[done]", with: "", options: .caseInsensitive)
+            .replacingOccurrences(of: "[help]", with: "", options: .caseInsensitive)
+            .replacingOccurrences(of: "★", with: " stars ")
+            .replacingOccurrences(of: "[*`#_]+", with: " ", options: .regularExpression)
+            .replacingOccurrences(of: "\\bRs\\.?\\s*(\\d+)", with: "$1 rupees", options: .regularExpression)
+        s = s.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return s
+    }
+
+    static func adaptiveEndpointDelayMs(for transcript: String) -> Int {
+        let lower = transcript.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let quickCommands: Set<String> = [
+            "stop", "cancel", "continue", "resume", "go ahead", "hold on", "wait",
+            "go back", "scroll down", "scroll up", "go home"
+        ]
+        if quickCommands.contains(lower) {
+            return 560
+        }
+        let trailingConnectors = [" and", " then", " or", " with", " to", " into", " from", " that"]
+        if trailingConnectors.contains(where: { lower.hasSuffix($0) }) {
+            return 1150
+        }
+        return 820
+    }
+
     func speak(_ text: String) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = Self.formatTextForSpeech(text)
         guard !trimmed.isEmpty else { return }
         if UserDefaults.standard.object(forKey: "replies.speakAloud") != nil &&
             !UserDefaults.standard.bool(forKey: "replies.speakAloud") {
@@ -341,8 +369,9 @@ private final class SynthDelegateProxy: NSObject, AVSpeechSynthesizerDelegate, @
 
     private func scheduleSilenceEndpoint(for text: String, passID: UInt64) {
         silenceTimer?.cancel()
+        let delayMs = Self.adaptiveEndpointDelayMs(for: text)
         silenceTimer = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: .milliseconds(850), clock: .continuous) } catch { return }
+            do { try await Task.sleep(for: .milliseconds(delayMs), clock: .continuous) } catch { return }
             guard let self, self.utteranceGeneration == passID, self.gateOpen, !self.speaking else { return }
             let latest = self.liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
             if !latest.isEmpty && latest == text {

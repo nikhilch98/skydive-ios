@@ -310,9 +310,9 @@ class BridgeSecurityAndProtocolTests(unittest.IsolatedAsyncioTestCase):
         await planner.close()
 
     async def test_http_auth_and_live_websocket_confirmation_flow(self) -> None:
+        # Step 1 ("Open Clock" from outside=False) is now handled in < 1 ms by compound_prelaunch local reflex!
         transport = FakeAcpTransport(
             [
-                {"action": "quick_launch", "app": "clock", "status": "Opening Clock"},
                 {"action": "click", "x": 500, "y": 500, "target_label": "Delete Alarm"},
                 {"action": "done", "message": "Deleted the alarm."},
             ]

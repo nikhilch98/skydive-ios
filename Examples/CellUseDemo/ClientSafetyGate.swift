@@ -31,11 +31,31 @@ enum SpeechPreferences {
 /// Inspects typed text patterns, snaps labeled taps onto nearby Vision OCR bounding boxes (~6 ms),
 /// and gates icon-only Send/Destructive badges (< 1 ms) and risky button labels (~10 ms).
 enum ClientSafetyGate {
-    private static let riskyButtonPattern = #"\b(send|pay|purchase|buy\s+now|place\s+order|checkout|confirm\s+order|transfer|wire|delete|erase|remove|trash|sign\s*out|log\s*out|allow|trust|install|reset|password|passcode)\b"#
-    private static let riskyTypedPattern = #"(?:javascript:|shortcuts://|sms:|tel:|mailto:|\b(?:\d[ -]*?){13,19}\b)"#
+    private static let riskyButtonPattern = #"\b(send|pay|purchase|buy\s+now|place\s+order|checkout|confirm\s+(?:order|payment|purchase|transfer)|transfer|wire|delete|erase|remove|trash|sign\s*out|log\s*out|allow|trust|install|reset|airdrop|share\s+location|password|passcode|verification\s+code|otp)\b"#
+    private static let riskyTypedPattern = #"(?:(?:javascript|vbscript|data|shortcuts|sms|tel|mailto|facetime|itms-apps|prefs|app-settings|upi)\s*:(?://)?|-----begin\s+.*private\s+key|\b0x[a-f0-9]{64}\b|\b(?:\d[ -]*?){13,19}\b)"#
+    private static let confusableMap: [Character: Character] = [
+        "а": "a", "е": "e", "і": "i", "о": "o", "р": "p", "с": "c", "у": "y", "х": "x", "ѕ": "s",
+        "А": "A", "В": "B", "Е": "E", "І": "I", "К": "K", "М": "M", "Н": "H", "О": "O", "Р": "P", "С": "C", "Т": "T", "Х": "X",
+        "α": "a", "ε": "e", "ο": "o", "ρ": "p", "Α": "A", "Β": "B", "Ε": "E", "Ο": "O", "Ρ": "P",
+    ]
     private static let genericSnapIgnoreLabels: Set<String> = [
         "", "icon", "button", "btn", "field", "input", "text", "text field", "search", "row", "item", "tap"
     ]
+
+    static func normalizeSecurityText(_ raw: String) -> String {
+        let folded = raw.precomposedStringWithCompatibilityMapping
+        var out = String()
+        out.reserveCapacity(folded.count)
+        for scalar in folded.unicodeScalars {
+            if scalar.value == 0x00AD || scalar.properties.generalCategory == .format {
+                continue
+            }
+            let ch = Character(scalar)
+            out.append(confusableMap[ch] ?? ch)
+        }
+        return out.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     /// Snap a labeled tap `(normalizedX, normalizedY)` onto the center of a matching Vision OCR text box
     /// within a local `±14%` window when `targetLabel` matches visible button/row text.
@@ -43,20 +63,29 @@ enum ClientSafetyGate {
         image: CGImage,
         normalizedX: Double,
         normalizedY: Double,
-        targetLabel: String
+        targetLabel: String,
+        keyboardOpen: Bool = false,
+        postTypeRelocate: Bool = false
     ) async -> (x: Double, y: Double, snapped: Bool) {
-        let clean = targetLabel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard clean.count >= 3, !genericSnapIgnoreLabels.contains(clean) else {
+        let rawClean = targetLabel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard rawClean.count >= 3, !genericSnapIgnoreLabels.contains(rawClean) else {
             return (normalizedX, normalizedY, false)
         }
+        let isToggle = rawClean.hasPrefix("toggle ") || rawClean.hasPrefix("switch ")
+        let clean = rawClean
+            .replacingOccurrences(of: "^(toggle|switch)\\s+", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let queryTokens = clean.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init).filter { $0.count >= 2 }
+
         let w = Double(image.width)
         let h = Double(image.height)
         guard w > 64, h > 64 else { return (normalizedX, normalizedY, false) }
 
-        let winW = min(w, max(160.0, w * 0.42))
-        let winH = min(h, max(120.0, h * 0.22))
-        let ox = max(0.0, min(w - winW, normalizedX * w - winW / 2.0))
-        let oy = max(0.0, min(h - winH, normalizedY * h - winH / 2.0))
+        // R006: When keyboard just opened mid-batch (postTypeRelocate), bottom bars shift upward by up to 35% of screen height!
+        let winW = (isToggle || postTypeRelocate) ? w : min(w, max(180.0, w * 0.46))
+        let winH = postTypeRelocate ? (h * 0.72) : min(h, max(130.0, h * 0.24))
+        let ox = (isToggle || postTypeRelocate) ? 0.0 : max(0.0, min(w - winW, normalizedX * w - winW / 2.0))
+        let oy = postTypeRelocate ? (h * 0.06) : max(0.0, min(h - winH, normalizedY * h - winH / 2.0))
         let cropRect = CGRect(x: ox, y: oy, width: winW, height: winH).integral
         guard let cropped = image.cropping(to: cropRect) else {
             return (normalizedX, normalizedY, false)
@@ -84,20 +113,29 @@ enum ClientSafetyGate {
         var bestPoint: (Double, Double)?
         for cand in candidates {
             guard cand.text.count >= 2 else { continue }
-            let dist = hypot(cand.midX - normalizedX, cand.midY - normalizedY)
-            guard dist <= 0.13 else { continue }
+            if (keyboardOpen || postTypeRelocate) && cand.midY > 0.64 && cand.text.count <= 2 { continue }
+            let dist = isToggle ? abs(cand.midY - normalizedY) : hypot(cand.midX - normalizedX, cand.midY - normalizedY)
+            let maxDist = isToggle ? 0.07 : (postTypeRelocate ? 0.48 : 0.15)
+            guard dist <= maxDist else { continue }
             let quality: Double
             if cand.text == clean {
                 quality = 1.0
             } else if cand.text.contains(clean) || (cand.text.count >= 4 && clean.contains(cand.text)) {
-                quality = 0.82
+                quality = 0.85
+            } else if queryTokens.count >= 2 {
+                let hits = queryTokens.filter { cand.text.contains($0) }.count
+                guard hits > 0 else { continue }
+                quality = 0.54 + 0.30 * (Double(hits) / Double(queryTokens.count))
             } else {
                 continue
             }
             let score = quality - dist * 2.2
             if score > bestScore {
                 bestScore = score
-                bestPoint = (cand.midX, max(0.058, min(0.945, cand.midY)))
+                let outX = isToggle ? 0.875 : cand.midX
+                var outY = cand.midY
+                if !isToggle && outY > 0.91 { outY -= 0.014 }
+                bestPoint = (outX, max(0.058, min(0.945, outY)))
             }
         }
         if let bestPoint {
@@ -107,8 +145,9 @@ enum ClientSafetyGate {
     }
 
     static func inspectTypedText(_ text: String) -> String? {
-        if text.range(of: riskyTypedPattern, options: [.regularExpression, .caseInsensitive]) != nil {
-            return "Typed text contains a URL scheme or sensitive numeric sequence."
+        let norm = normalizeSecurityText(text)
+        if norm.range(of: riskyTypedPattern, options: [.regularExpression, .caseInsensitive]) != nil {
+            return "Typed text contains an executable URI scheme, private key, or sensitive numeric sequence."
         }
         return nil
     }
@@ -132,10 +171,12 @@ enum ClientSafetyGate {
         let cropped = image.cropping(to: rect)
         let ocrText = cropped != nil ? await recognizeButtonText(in: cropped!) : ""
 
-        let sanitizedOCR = ocrText
+        let sanitizedOCR = normalizeSecurityText(ocrText)
             .replacingOccurrences(of: "don't allow", with: "", options: .caseInsensitive)
             .replacingOccurrences(of: "don’t allow", with: "", options: .caseInsensitive)
+            .replacingOccurrences(of: "do not allow", with: "", options: .caseInsensitive)
             .replacingOccurrences(of: "ask app not to track", with: "", options: .caseInsensitive)
+            .replacingOccurrences(of: "not now", with: "", options: .caseInsensitive)
 
         if !sanitizedOCR.isEmpty,
            let range = sanitizedOCR.range(of: riskyButtonPattern, options: [.regularExpression, .caseInsensitive]) {

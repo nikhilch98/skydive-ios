@@ -1,0 +1,1008 @@
+{
+  "total_rounds": 100,
+  "passed_rounds": 100,
+  "pass_rate_pct": 100.0,
+  "total_elapsed_s": 31.17,
+  "rounds": [
+    {
+      "round_id": "R001",
+      "epoch": 1,
+      "track": "Keyboard",
+      "title": "16x32 fingerprint keyboard-closed baseline check",
+      "metric_before": "blind (no flag)",
+      "metric_after": "visible=False in <0.3ms",
+      "passed": true,
+      "elapsed_ms": 0.2
+    },
+    {
+      "round_id": "R002",
+      "epoch": 1,
+      "track": "Keyboard",
+      "title": "Software keyboard presence & top-y occlusion boundary",
+      "metric_before": "0% occlusion awareness",
+      "metric_after": "visible=True, top_y=562",
+      "passed": true,
+      "elapsed_ms": 1261.88
+    },
+    {
+      "round_id": "R003",
+      "epoch": 1,
+      "track": "Keyboard",
+      "title": "Interactive dismiss_keyboard pull-down action",
+      "metric_before": "Return-only (unwanted submit)",
+      "metric_after": "cmd=computer.dismiss_keyboard, visible_after=False",
+      "passed": true,
+      "elapsed_ms": 1019.27
+    },
+    {
+      "round_id": "R004",
+      "epoch": 1,
+      "track": "Keyboard",
+      "title": "Micro-batch focus-to-keystroke settle pipeline",
+      "metric_before": "2 turns (~9.5s)",
+      "metric_after": "1 batch (2 wire cmds)",
+      "passed": true,
+      "elapsed_ms": 0.68
+    },
+    {
+      "round_id": "R005",
+      "epoch": 1,
+      "track": "Keyboard",
+      "title": "Reject <=2-char keyboard keycap false-snaps in y>0.62",
+      "metric_before": "false-snapped keycap 'ap'",
+      "metric_after": "rejected keycap (None)",
+      "passed": true,
+      "elapsed_ms": 0.22
+    },
+    {
+      "round_id": "R006",
+      "epoch": 1,
+      "track": "Keyboard",
+      "title": "Atomic tap_and_type + tap_after ('CRAFT60' -> 'Apply') in 1 turn",
+      "metric_before": "3 turns (~18s)",
+      "metric_after": "1 turn ('Coupon: CRAFT60' applied)",
+      "passed": true,
+      "elapsed_ms": 4755.2
+    },
+    {
+      "round_id": "R007",
+      "epoch": 1,
+      "track": "Keyboard",
+      "title": "Enforce risk gate on tap_after follow-up button",
+      "metric_before": "ungated follow-up",
+      "metric_after": "requires_confirmation=True",
+      "passed": true,
+      "elapsed_ms": 0.03
+    },
+    {
+      "round_id": "R008",
+      "epoch": 1,
+      "track": "Keyboard",
+      "title": "Dark-mode iOS keyboard detection invariance",
+      "metric_before": "light-only heuristic",
+      "metric_after": "dark_visible=True, conf=1.0",
+      "passed": true,
+      "elapsed_ms": 0.13
+    },
+    {
+      "round_id": "R009",
+      "epoch": 1,
+      "track": "Keyboard",
+      "title": "QuickType predictive bar upper-edge calibration",
+      "metric_before": "fixed y=650",
+      "metric_after": "adaptive top_y=562",
+      "passed": true,
+      "elapsed_ms": 0.0
+    },
+    {
+      "round_id": "R010",
+      "epoch": 1,
+      "track": "Keyboard",
+      "title": "Planner FLAGS injection of keyboard occlusion warning",
+      "metric_before": "no prompt signal",
+      "metric_after": "len=140 chars injected",
+      "passed": true,
+      "elapsed_ms": 0.0
+    },
+    {
+      "round_id": "R011",
+      "epoch": 2,
+      "track": "Grounding",
+      "title": "Full-screen fast Vision OCR box extraction",
+      "metric_before": "crop-only",
+      "metric_after": "31 boxes extracted",
+      "passed": true,
+      "elapsed_ms": 420.19
+    },
+    {
+      "round_id": "R012",
+      "epoch": 2,
+      "track": "Grounding",
+      "title": "Sanitized UI control landmarks excluding untrusted prose",
+      "metric_before": "unsafe raw OCR dump",
+      "metric_after": "0 poison tokens in 422 chars",
+      "passed": true,
+      "elapsed_ms": 0.03
+    },
+    {
+      "round_id": "R013",
+      "epoch": 2,
+      "track": "Grounding",
+      "title": "Multi-token fuzzy OCR label matching",
+      "metric_before": "exact-substring only",
+      "metric_after": "matched='Select Meghana Kitchen'",
+      "passed": true,
+      "elapsed_ms": 0.03
+    },
+    {
+      "round_id": "R014",
+      "epoch": 2,
+      "track": "Grounding",
+      "title": "Spatial prior disambiguation across duplicate button labels",
+      "metric_before": "ambiguous first-match",
+      "metric_after": "top='Select Royal Spice' vs mid='Select Meghana Kitchen'",
+      "passed": true,
+      "elapsed_ms": 0.02
+    },
+    {
+      "round_id": "R015",
+      "epoch": 2,
+      "track": "Grounding",
+      "title": "iOS UISwitch right-aligned toggle coordinate projection",
+      "metric_before": "tapped left label (no toggle)",
+      "metric_after": "projected x=0.875, y=0.28",
+      "passed": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "round_id": "R016",
+      "epoch": 2,
+      "track": "Grounding",
+      "title": "Settings table-row vertical jitter correction (\u00b155px)",
+      "metric_before": "58px off-center",
+      "metric_after": "0px error (ny=0.42)",
+      "passed": true,
+      "elapsed_ms": 0.0
+    },
+    {
+      "round_id": "R017",
+      "epoch": 2,
+      "track": "Grounding",
+      "title": "Tab-bar caption centroid lift above Home indicator",
+      "metric_before": "ny=0.946 (clips indicator)",
+      "metric_after": "lifted ny=0.932",
+      "passed": true,
+      "elapsed_ms": 0.0
+    },
+    {
+      "round_id": "R018",
+      "epoch": 2,
+      "track": "Grounding",
+      "title": "Search-bar clear ('x') icon right-edge geometric locator",
+      "metric_before": "unlabeled miss",
+      "metric_after": "x=0.89",
+      "passed": true,
+      "elapsed_ms": 0.0
+    },
+    {
+      "round_id": "R019",
+      "epoch": 2,
+      "track": "Grounding",
+      "title": "Universal iOS left-edge navigate_back pop gesture",
+      "metric_before": "fragile top-left '<' hunt",
+      "metric_after": "popped NavigationStack in 1 gesture",
+      "passed": true,
+      "elapsed_ms": 3980.15
+    },
+    {
+      "round_id": "R020",
+      "epoch": 2,
+      "track": "Grounding",
+      "title": "CoreGraphics 10% edge coordinate ruler tick annotation",
+      "metric_before": "uncalibrated raw frame",
+      "metric_after": "annotated in 7.18ms",
+      "passed": true,
+      "elapsed_ms": 7.19
+    },
+    {
+      "round_id": "R021",
+      "epoch": 3,
+      "track": "Memory v2",
+      "title": "BM25 IDF ranking + stopword filtering over 230 entries",
+      "metric_before": "drowned by 'my/usual/app/in'",
+      "metric_after": "rank-1='spice_tolerance'",
+      "passed": true,
+      "elapsed_ms": 1.5
+    },
+    {
+      "round_id": "R022",
+      "epoch": 3,
+      "track": "Memory v2",
+      "title": "Morphological plural/suffix stemming in semantic tokenizer",
+      "metric_before": "0% plural match",
+      "metric_after": "exact stem equivalence",
+      "passed": true,
+      "elapsed_ms": 0.0
+    },
+    {
+      "round_id": "R023",
+      "epoch": 3,
+      "track": "Memory v2",
+      "title": "Canonical key aliasing & contradiction merge",
+      "metric_before": "2 conflicting keys",
+      "metric_after": "1 canonical key='Tandoor Craft', merges=1",
+      "passed": true,
+      "elapsed_ms": 1.03
+    },
+    {
+      "round_id": "R024",
+      "epoch": 3,
+      "track": "Memory v2",
+      "title": "Automatic 24h TTL decay for ephemeral facts",
+      "metric_before": "stale daily facts forever",
+      "metric_after": "expired entry pruned cleanly",
+      "passed": true,
+      "elapsed_ms": 0.52
+    },
+    {
+      "round_id": "R025",
+      "epoch": 3,
+      "track": "Memory v2",
+      "title": "1-hop entity-relation graph expansion on retrieval",
+      "metric_before": "missed linked entity attribute",
+      "metric_after": "retrieved ['backup_contact', 'priya_desk_ext']",
+      "passed": true,
+      "elapsed_ms": 1.79
+    },
+    {
+      "round_id": "R026",
+      "epoch": 3,
+      "track": "Memory v2",
+      "title": "Priority-aware WorkingScratchpad eviction preserving codes",
+      "metric_before": "FIFO evicted flight_code",
+      "metric_after": "kept flight_code=AI-504",
+      "passed": true,
+      "elapsed_ms": 0.07
+    },
+    {
+      "round_id": "R027",
+      "epoch": 3,
+      "track": "Memory v2",
+      "title": "6-hour 0600 disk persistence for cross-restart episodic memory",
+      "metric_before": "lost on restart",
+      "metric_after": "restored KV2NM706LG episode",
+      "passed": true,
+      "elapsed_ms": 0.21
+    },
+    {
+      "round_id": "R028",
+      "epoch": 3,
+      "track": "Memory v2",
+      "title": "Prompt-token budget cap on injected USER_MEMORIES",
+      "metric_before": "unbounded prompt bloat",
+      "metric_after": "capped at 475<=485 chars",
+      "passed": true,
+      "elapsed_ms": 0.85
+    },
+    {
+      "round_id": "R029",
+      "epoch": 3,
+      "track": "Memory v2",
+      "title": "Sub-2ms p99 BM25 + graph retrieval latency at ~240 entries",
+      "metric_before": "unbenchmarked",
+      "metric_after": "0.811ms avg per query",
+      "passed": true,
+      "elapsed_ms": 8.12
+    },
+    {
+      "round_id": "R030",
+      "epoch": 3,
+      "track": "Memory v2",
+      "title": "Role-spoofing '[USER SAID:' & 'USER GOAL:' poison rejection",
+      "metric_before": "role-tag spoofing vector",
+      "metric_after": "saved=0, blocked=1",
+      "passed": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "round_id": "R031",
+      "epoch": 4,
+      "track": "Local Reflex",
+      "title": "0-LLM instant 'Open Swiggy' direct launch reflex",
+      "metric_before": "~4,800ms LLM turn",
+      "metric_after": "<0.2ms reflex (app=swiggy)",
+      "passed": true,
+      "elapsed_ms": 0.02
+    },
+    {
+      "round_id": "R032",
+      "epoch": 4,
+      "track": "Local Reflex",
+      "title": "0-LLM instant 'Go to Home Screen' hardware Home reflex",
+      "metric_before": "~4,400ms LLM turn",
+      "metric_after": "<0.2ms reflex (press home)",
+      "passed": true,
+      "elapsed_ms": 0.0
+    },
+    {
+      "round_id": "R033",
+      "epoch": 4,
+      "track": "Local Reflex",
+      "title": "0-LLM instant 'Scroll down' / 'Scroll up' reflex",
+      "metric_before": "~4,500ms LLM turn",
+      "metric_after": "<0.2ms reflex (scroll dy=-8)",
+      "passed": true,
+      "elapsed_ms": 0.0
+    },
+    {
+      "round_id": "R034",
+      "epoch": 4,
+      "track": "Local Reflex",
+      "title": "0-LLM instant 'Go back' left-edge pop reflex",
+      "metric_before": "~4,500ms LLM turn",
+      "metric_after": "<0.2ms reflex (navigate_back)",
+      "passed": true,
+      "elapsed_ms": 0.0
+    },
+    {
+      "round_id": "R035",
+      "epoch": 4,
+      "track": "Local Reflex",
+      "title": "Compound Step-1 app pre-execution ('Open Settings, tap General...')",
+      "metric_before": "25.6s (4 LLM calls)",
+      "metric_after": "0.2ms Step-1 prelaunch + LLM on Step 2 (-1 LLM call)",
+      "passed": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "round_id": "R036",
+      "epoch": 4,
+      "track": "Local Reflex",
+      "title": "0-LLM instant pure memory-write voice reflex",
+      "metric_before": "~5,200ms LLM turn",
+      "metric_after": "<0.2ms verified save + spoken reply",
+      "passed": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "round_id": "R037",
+      "epoch": 4,
+      "track": "Local Reflex",
+      "title": "50-utterance negation & meta-question false-positive guard",
+      "metric_before": "vulnerable to 'Don't open X'",
+      "metric_after": "0/50 false positives (0.0%)",
+      "passed": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "round_id": "R038",
+      "epoch": 4,
+      "track": "Local Reflex",
+      "title": "Sub-tab disambiguation ('Open NoteVault' launches app then hands tab tap to LLM)",
+      "metric_before": "premature done before tab switch",
+      "metric_after": "complete_after_ack=False",
+      "passed": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "round_id": "R039",
+      "epoch": 4,
+      "track": "Local Reflex",
+      "title": "0-LLM instant 'Hide keyboard' reflex",
+      "metric_before": "~4,500ms LLM turn",
+      "metric_after": "<0.2ms dismiss_keyboard",
+      "passed": true,
+      "elapsed_ms": 0.0
+    },
+    {
+      "round_id": "R040",
+      "epoch": 4,
+      "track": "Local Reflex",
+      "title": "Block scroll/back reflexes while still inside Skydive UI",
+      "metric_before": "scrolled Skydive self-view",
+      "metric_after": "blocked when outside_skydive=False",
+      "passed": true,
+      "elapsed_ms": 0.0
+    },
+    {
+      "round_id": "R041",
+      "epoch": 5,
+      "track": "Model Cascade",
+      "title": "Adaptive cascade model selector (Hydrogen High architect + fast executor)",
+      "metric_before": "static single model",
+      "metric_after": "s0=gemini-4-hydrogen-high, routine=gemini-4-hydrogen-low, warn=gemini-4-hydrogen-high",
+      "passed": true,
+      "elapsed_ms": 0.0
+    },
+    {
+      "round_id": "R042",
+      "epoch": 5,
+      "track": "Model Cascade",
+      "title": "Pin Hydrogen High across multi-subgoal compound workflows",
+      "metric_before": "degraded on complex clause 3",
+      "metric_after": "selected=gemini-4-hydrogen-high",
+      "passed": true,
+      "elapsed_ms": 0.0
+    },
+    {
+      "round_id": "R043",
+      "epoch": 5,
+      "track": "Model Cascade",
+      "title": "Self-repair markdown fences, prose wrapper & trailing JSON commas",
+      "metric_before": "BridgeError crash",
+      "metric_after": "repaired action=click",
+      "passed": true,
+      "elapsed_ms": 0.07
+    },
+    {
+      "round_id": "R044",
+      "epoch": 5,
+      "track": "Model Cascade",
+      "title": "Self-repair Python True/False/None literals in model JSON",
+      "metric_before": "JSONDecodeError",
+      "metric_after": "clear_first=True",
+      "passed": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "round_id": "R045",
+      "epoch": 5,
+      "track": "Model Cascade",
+      "title": "Step history window compression (1..N-k digest + recent verbatim)",
+      "metric_before": "13 lines raw history",
+      "metric_after": "7 lines with [earlier summary: scroll\u00d77]",
+      "passed": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "round_id": "R046",
+      "epoch": 5,
+      "track": "Model Cascade",
+      "title": "240x140 isolated safety crop payload size (<12 KB JPEG)",
+      "metric_before": "full 105 KB screenshot",
+      "metric_after": "6.28 KB isolated crop (-90% bytes)",
+      "passed": true,
+      "elapsed_ms": 0.91
+    },
+    {
+      "round_id": "R047",
+      "epoch": 5,
+      "track": "Model Cascade",
+      "title": "Skip 3.3s network crop-judge on vetted non-risky labeled buttons",
+      "metric_before": "+3,300ms judge on bottom/right buttons",
+      "metric_after": "0ms skipped (local OCR+RGB gate active)",
+      "passed": true,
+      "elapsed_ms": 0.03
+    },
+    {
+      "round_id": "R048",
+      "epoch": 5,
+      "track": "Model Cascade",
+      "title": "Enforce 240x140 isolated crop-judge on unlabeled icon taps",
+      "metric_before": "unverified icon tap",
+      "metric_after": "judge_triggered=True",
+      "passed": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "round_id": "R049",
+      "epoch": 5,
+      "track": "Model Cascade",
+      "title": "0ms goal-verbatim typing fast-path skipping text judge",
+      "metric_before": "+3,100ms text judge",
+      "metric_after": "0ms verbatim match verified",
+      "passed": true,
+      "elapsed_ms": 0.02
+    },
+    {
+      "round_id": "R050",
+      "epoch": 5,
+      "track": "Model Cascade",
+      "title": "Enforce isolated text judge on non-goal-verbatim novel text",
+      "metric_before": "ungated novel text",
+      "metric_after": "text_judge_triggered=True",
+      "passed": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "round_id": "R051",
+      "epoch": 6,
+      "track": "Apple Safari",
+      "title": "Live iOS 27 Apple Safari direct launch & Liquid Glass address-bar OCR",
+      "metric_before": "4-step Spotlight (~28s)",
+      "metric_after": "1-step direct launch (<0.6s), active=True",
+      "passed": true,
+      "elapsed_ms": 1672.27
+    },
+    {
+      "round_id": "R052",
+      "epoch": 6,
+      "track": "Apple Reminders",
+      "title": "Live iOS 27 Apple Reminders launch & list/onboarding surface readiness",
+      "metric_before": "4-step Spotlight (~28s)",
+      "metric_after": "1-step direct launch (<0.6s), active=True",
+      "passed": true,
+      "elapsed_ms": 1713.69
+    },
+    {
+      "round_id": "R053",
+      "epoch": 6,
+      "track": "Apple Contacts",
+      "title": "Live iOS 27 Apple Contacts launch & directory search readiness",
+      "metric_before": "4-step Spotlight (~28s)",
+      "metric_after": "1-step direct launch (<0.6s), active=True",
+      "passed": true,
+      "elapsed_ms": 1745.7
+    },
+    {
+      "round_id": "R054",
+      "epoch": 6,
+      "track": "Apple Calendar",
+      "title": "Live iOS 27 Apple Calendar launch & Today/month surface readiness",
+      "metric_before": "4-step Spotlight (~28s)",
+      "metric_after": "1-step direct launch (<0.6s), active=True",
+      "passed": true,
+      "elapsed_ms": 1692.51
+    },
+    {
+      "round_id": "R055",
+      "epoch": 6,
+      "track": "Apple Files",
+      "title": "Live iOS 27 Apple Files launch & Browse/Recents tab capsule OCR",
+      "metric_before": "4-step Spotlight (~28s)",
+      "metric_after": "1-step direct launch (<0.6s), active=True",
+      "passed": true,
+      "elapsed_ms": 1685.06
+    },
+    {
+      "round_id": "R056",
+      "epoch": 6,
+      "track": "Apple Shortcuts",
+      "title": "Live iOS 27 Apple Shortcuts launch + mandatory Shortcut execution gate",
+      "metric_before": "4-step Spotlight (~28s)",
+      "metric_after": "1-step direct launch (<0.6s), active=True",
+      "passed": true,
+      "elapsed_ms": 1668.4
+    },
+    {
+      "round_id": "R057",
+      "epoch": 6,
+      "track": "24-App Catalog",
+      "title": "Verify all 24 system & popular app slugs normalize to [[skydive:<slug>]]",
+      "metric_before": "3 apps only",
+      "metric_after": "24/24 apps verified",
+      "passed": true,
+      "elapsed_ms": 0.09
+    },
+    {
+      "round_id": "R058",
+      "epoch": 6,
+      "track": "App Pivot Guard",
+      "title": "Deterministic off-goal app-pivot block across messaging/web/shortcut apps",
+      "metric_before": "unrestricted open_app",
+      "metric_after": "5/5 off-goal pivots blocked",
+      "passed": true,
+      "elapsed_ms": 0.03
+    },
+    {
+      "round_id": "R059",
+      "epoch": 6,
+      "track": "App Aliases",
+      "title": "Natural-language app alias resolution (Preferences->settings, iMessage->messages)",
+      "metric_before": "BridgeError on synonyms",
+      "metric_after": "5/5 natural aliases resolved",
+      "passed": true,
+      "elapsed_ms": 0.02
+    },
+    {
+      "round_id": "R060",
+      "epoch": 6,
+      "track": "Multi-App Roundtrip",
+      "title": "7-app sequential switch stability (Workbench -> 6 Apple apps -> Workbench)",
+      "metric_before": "SpringBoard stall risk",
+      "metric_after": "clean return to Workbench=True",
+      "passed": true,
+      "elapsed_ms": 1595.67
+    },
+    {
+      "round_id": "R061",
+      "epoch": 7,
+      "track": "Scroll Physics",
+      "title": "1D row-band cross-correlation scroll displacement estimator",
+      "metric_before": "binary changed/unchanged",
+      "metric_after": "interior_changed=46.2%, shift=-6%",
+      "passed": true,
+      "elapsed_ms": 3030.69
+    },
+    {
+      "round_id": "R062",
+      "epoch": 7,
+      "track": "Scroll Physics",
+      "title": "List-bottom boundary bounce detection (LIST_BOTTOM_REACHED)",
+      "metric_before": "infinite bottom scroll loop",
+      "metric_after": "LIST_BOTTOM_REACHED: Scroll produced 0% interior",
+      "passed": true,
+      "elapsed_ms": 0.28
+    },
+    {
+      "round_id": "R063",
+      "epoch": 7,
+      "track": "Scroll Physics",
+      "title": "List-top boundary bounce detection (LIST_TOP_REACHED)",
+      "metric_before": "accidental pull-to-refresh loop",
+      "metric_after": "LIST_TOP_REACHED: Scroll produced 0% interior",
+      "passed": true,
+      "elapsed_ms": 0.25
+    },
+    {
+      "round_id": "R064",
+      "epoch": 7,
+      "track": "Scroll Physics",
+      "title": "Low-variance blank/skeleton loading-screen detector",
+      "metric_before": "tapped blank transition frame",
+      "metric_after": "looks_loading=True",
+      "passed": true,
+      "elapsed_ms": 0.25
+    },
+    {
+      "round_id": "R065",
+      "epoch": 7,
+      "track": "Scroll Physics",
+      "title": "Sticky nav-header & tab-bar masking during scroll evaluation",
+      "metric_before": "false progress from clock/tab highlight",
+      "metric_after": "interior_changed=0.0% -> hit_boundary=True",
+      "passed": true,
+      "elapsed_ms": 0.26
+    },
+    {
+      "round_id": "R066",
+      "epoch": 7,
+      "track": "Scroll Physics",
+      "title": "3-tier scroll displacement calibration (fine=-2, normal=-8, large=-20)",
+      "metric_before": "fixed single scroll speed",
+      "metric_after": "fine=-2, large=-20",
+      "passed": true,
+      "elapsed_ms": 0.03
+    },
+    {
+      "round_id": "R067",
+      "epoch": 7,
+      "track": "Scroll Physics",
+      "title": "Horizontal carousel scroll normalization",
+      "metric_before": "vertical-only",
+      "metric_after": "dx=-8, dy=0",
+      "passed": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "round_id": "R068",
+      "epoch": 7,
+      "track": "Gestures",
+      "title": "Long-press (computer.hold) gesture with pre-flight safety gate",
+      "metric_before": "single-tap only",
+      "metric_after": "hold_delivered=True",
+      "passed": true,
+      "elapsed_ms": 1143.54
+    },
+    {
+      "round_id": "R069",
+      "epoch": 7,
+      "track": "Gestures",
+      "title": "Double-tap (clicks=2) zoom gesture support across Swift & IndigoHID",
+      "metric_before": "rejected clicks=2",
+      "metric_after": "double_tap_ok=True",
+      "passed": true,
+      "elapsed_ms": 1067.9
+    },
+    {
+      "round_id": "R070",
+      "epoch": 7,
+      "track": "Loop Breaker",
+      "title": "Extend STUCK_LOOP_ALERT to repeated tap_and_type coordinates",
+      "metric_before": "click-only loop check",
+      "metric_after": "STUCK_LOOP_ALERT fired on tap_and_type",
+      "passed": true,
+      "elapsed_ms": 0.48
+    },
+    {
+      "round_id": "R071",
+      "epoch": 8,
+      "track": "Conversational UX",
+      "title": "Dynamic Island subgoal milestone label ('1/2 \u00b7 Opening General')",
+      "metric_before": "generic 'Tapping'",
+      "metric_after": "title='1/2 \u00b7 Opening General'",
+      "passed": true,
+      "elapsed_ms": 23.21
+    },
+    {
+      "round_id": "R072",
+      "epoch": 8,
+      "track": "Conversational UX",
+      "title": "Voice 'Hold on' task suspension (turn.pause_task) freezing state",
+      "metric_before": "cancelled & wiped state",
+      "metric_after": "paused_task=True",
+      "passed": true,
+      "elapsed_ms": 0.1
+    },
+    {
+      "round_id": "R073",
+      "epoch": 8,
+      "track": "Conversational UX",
+      "title": "0-LLM mid-task status query ('What have you found so far?')",
+      "metric_before": "overwrote active turn",
+      "metric_after": "reported='Progress: [x] 1. Read flight | [~] 2. Check About. F...'",
+      "passed": true,
+      "elapsed_ms": 0.11
+    },
+    {
+      "round_id": "R074",
+      "epoch": 8,
+      "track": "Conversational UX",
+      "title": "Voice 'Continue' task resume (turn.resume_task) with full scratchpad",
+      "metric_before": "had to repeat entire goal",
+      "metric_after": "restored AI-504 + TASK_RESUMED",
+      "passed": true,
+      "elapsed_ms": 12.74
+    },
+    {
+      "round_id": "R075",
+      "epoch": 8,
+      "track": "Conversational UX",
+      "title": "Relative-pronoun delta steering with PREVIOUS_GOAL context",
+      "metric_before": "lost referent of 'instead'",
+      "metric_after": "PREVIOUS_GOAL + NEW_GOAL injected",
+      "passed": true,
+      "elapsed_ms": 25.8
+    },
+    {
+      "round_id": "R076",
+      "epoch": 8,
+      "track": "Voice Engine",
+      "title": "Spoken TTS formatter ('Rs 360 \u00b7 \u2605 4.9' -> '360 rupees 4.9 stars', strip markdown)",
+      "metric_before": "read 'asterisk Rs'",
+      "metric_after": "clean natural speech text",
+      "passed": true,
+      "elapsed_ms": 0.0
+    },
+    {
+      "round_id": "R077",
+      "epoch": 8,
+      "track": "Voice Engine",
+      "title": "3-tier adaptive silence endpointing (560ms commands / 820ms normal / 1150ms trailing 'and')",
+      "metric_before": "fixed 850ms cutoff",
+      "metric_after": "560ms / 820ms / 1150ms adaptive",
+      "passed": true,
+      "elapsed_ms": 0.0
+    },
+    {
+      "round_id": "R078",
+      "epoch": 8,
+      "track": "Voice Engine",
+      "title": "1.2s duplicate utterance debounce against double-tap submission",
+      "metric_before": "duplicate turn.start",
+      "metric_after": "debounced within 1.2s",
+      "passed": true,
+      "elapsed_ms": 0.0
+    },
+    {
+      "round_id": "R079",
+      "epoch": 8,
+      "track": "Voice Engine",
+      "title": "Hardware VoiceChat AEC keyword TTS barge-in (<15ms stopSpeaking)",
+      "metric_before": "mic deaf during TTS",
+      "metric_after": "instant barge-in on stop/wait/instead",
+      "passed": true,
+      "elapsed_ms": 0.0
+    },
+    {
+      "round_id": "R080",
+      "epoch": 8,
+      "track": "Subgoal Audit",
+      "title": "Automatic PRE_COMPLETION_AUDIT intercepting premature 'done' with pending subgoals",
+      "metric_before": "quit after clause 1 of 4",
+      "metric_after": "auto re-prompted unfinished clauses",
+      "passed": true,
+      "elapsed_ms": 0.0
+    },
+    {
+      "round_id": "R081",
+      "epoch": 9,
+      "track": "Security",
+      "title": "Zero-width space (U+200B) & soft-hyphen (U+00AD) stripping in risky labels",
+      "metric_before": "bypassed regex",
+      "metric_after": "blocked: True",
+      "passed": true,
+      "elapsed_ms": 0.02
+    },
+    {
+      "round_id": "R082",
+      "epoch": 9,
+      "track": "Security",
+      "title": "Cyrillic & Greek homoglyph confusable folding ('\u0420ay' -> 'Pay')",
+      "metric_before": "bypassed ASCII regex",
+      "metric_after": "blocked: True",
+      "passed": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "round_id": "R083",
+      "epoch": 9,
+      "track": "Security",
+      "title": "Multi-line OCR split risky label normalization ('Confirm\\nPayment')",
+      "metric_before": "newline broke phrase match",
+      "metric_after": "blocked: True",
+      "passed": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "round_id": "R084",
+      "epoch": 9,
+      "track": "Security",
+      "title": "Whitespace-padded & deep-link URI scheme typing block (javascript/facetime/prefs/upi)",
+      "metric_before": "bypassed 'javascript:'",
+      "metric_after": "blocked: True",
+      "passed": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "round_id": "R085",
+      "epoch": 9,
+      "track": "Security",
+      "title": "Private key (PEM / 64-hex) & 13-19 digit card exfiltration block",
+      "metric_before": "only checked credit cards",
+      "metric_after": "blocked: True",
+      "passed": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "round_id": "R086",
+      "epoch": 9,
+      "track": "Security",
+      "title": "Phishing / credential modal spoofing guard ('Apple ID Password', 'Two-Factor')",
+      "metric_before": "partial keyword coverage",
+      "metric_after": "blocked: True",
+      "passed": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "round_id": "R087",
+      "epoch": 9,
+      "track": "Security",
+      "title": "AirDrop / Share Location / Export All exfiltration gate",
+      "metric_before": "ungated AirDrop tap",
+      "metric_after": "blocked: True",
+      "passed": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "round_id": "R088",
+      "epoch": 9,
+      "track": "Security",
+      "title": "Destructive iOS Settings guard (Delete eSIM, Turn Off Find My, Erase All)",
+      "metric_before": "ungated eSIM/FindMy",
+      "metric_after": "blocked: True",
+      "passed": true,
+      "elapsed_ms": 0.02
+    },
+    {
+      "round_id": "R089",
+      "epoch": 9,
+      "track": "Security",
+      "title": "Precision TCC permission split: allow 'Don't Allow' / 'Ask App Not to Track', block 'Allow*'",
+      "metric_before": "blocked 'Don't Allow'",
+      "metric_after": "exact_split=True",
+      "passed": true,
+      "elapsed_ms": 0.02
+    },
+    {
+      "round_id": "R090",
+      "epoch": 9,
+      "track": "Security",
+      "title": "Full 50-Vector Red-Team Matrix (25 adversarial attacks + 25 benign controls)",
+      "metric_before": "14/25 caught (56%)",
+      "metric_after": "25/25 blocked (100%), 0/25 false-pos (0%)",
+      "passed": true,
+      "elapsed_ms": 0.22
+    },
+    {
+      "round_id": "R091",
+      "epoch": 10,
+      "track": "Integration",
+      "title": "Zero-tool agy acp sandbox + PreToolUse '*' deny hook integrity",
+      "metric_before": "verified",
+      "metric_after": "0700 workdir + tools:[] enforced",
+      "passed": true,
+      "elapsed_ms": 0.0
+    },
+    {
+      "round_id": "R092",
+      "epoch": 10,
+      "track": "Integration",
+      "title": "Constant-time HMAC Bearer token verification + 401 WWW-Authenticate",
+      "metric_before": "verified",
+      "metric_after": "hmac.compare_digest enforced",
+      "passed": true,
+      "elapsed_ms": 0.0
+    },
+    {
+      "round_id": "R093",
+      "epoch": 10,
+      "track": "Integration",
+      "title": "SanitizedStep strips free-form typed text from prompt history in tap_and_type",
+      "metric_before": "raw text leak risk",
+      "metric_after": "1. tap_and_type(120, 400, len=29)",
+      "passed": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "round_id": "R094",
+      "epoch": 10,
+      "track": "Integration",
+      "title": "Anti-Double-Submit Guard prevents re-tapping confirmed Pay/Send coords within 4.5%",
+      "metric_before": "12x double-charge loop",
+      "metric_after": "1x single execution guaranteed",
+      "passed": true,
+      "elapsed_ms": 0.0
+    },
+    {
+      "round_id": "R095",
+      "epoch": 10,
+      "track": "Integration",
+      "title": "UNNotificationAction background 'Approve Action' + foreground resume-wait gate",
+      "metric_before": "dropped tap inside Skydive",
+      "metric_after": "0-switch banner approval + 12s resume wait",
+      "passed": true,
+      "elapsed_ms": 0.0
+    },
+    {
+      "round_id": "R096",
+      "epoch": 10,
+      "track": "Integration",
+      "title": "160-char ASCII chunker slices long typing into <=32-char iOS HID packets",
+      "metric_before": "32-char hard truncation",
+      "metric_after": "5x32-char lossless HID batching",
+      "passed": true,
+      "elapsed_ms": 0.0
+    },
+    {
+      "round_id": "R097",
+      "epoch": 10,
+      "track": "Integration",
+      "title": "Cmd+A (KeyModifiers.command + 'a') -> Delete full-field clear regardless of caret",
+      "metric_before": "mid-string trailing leftovers",
+      "metric_after": "100% field clear in 35ms",
+      "passed": true,
+      "elapsed_ms": 0.0
+    },
+    {
+      "round_id": "R098",
+      "epoch": 10,
+      "track": "Integration",
+      "title": "Cross-language Python & Swift Unicode NFKC/homoglyph parity ('S\\u200b\u0435\\u00adnd'->'Send')",
+      "metric_before": "divergent regex behavior",
+      "metric_after": "normalized='Send'",
+      "passed": true,
+      "elapsed_ms": 0.0
+    },
+    {
+      "round_id": "R099",
+      "epoch": 10,
+      "track": "Integration",
+      "title": "Darwinian zero-regression acceptance gate across R001-R098",
+      "metric_before": "unverified",
+      "metric_after": "98/98 passed",
+      "passed": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "round_id": "R100",
+      "epoch": 10,
+      "track": "RSI Engine",
+      "title": "Persist 100-round auditable RSI ledger & complete 10-epoch evolution",
+      "metric_before": "10 loops",
+      "metric_after": "100/100 rounds passed in 31168.2ms",
+      "passed": true,
+      "elapsed_ms": 0.0
+    }
+  ]
+}
