@@ -311,6 +311,78 @@ precondition(!dispatch.canPublishWaveform(now:12.0,feedback:nil,sharingActive:tr
 precondition(dispatch.canPublishWaveform(now:15.0,feedback:nil,sharingActive:true))
 dispatch.finishLoop(generation:wavePlan.generation) // Stale generation is ignored.
 print("Island routing, privacy, repeated answers, async storage, fast-path dispatch and priority scheduling passed")
+
+// Production-fidelity iPhone DeviceHub transport & multi-chunk typing regression suite:
+// 1. Low Liquid Glass composer pill (y=0.952) accepted, Home Indicator (y=0.97) rejected
+var lowCursor = GlideCursor(width: 540, height: 1174)
+_ = try lowCursor.decode(["type": "computer.click", "x": 240.0, "y": 1117.0]) // 95.14%
+do {
+    _ = try lowCursor.decode(["type": "computer.click", "x": 240.0, "y": 1140.0]) // 97.1%
+    fatalError("Home indicator tap should be rejected")
+} catch {}
+
+// 2. GlideFrameValidity: rejects 2.6s stale frame on single step, survives 3.5s DeviceHub stall during active multi-chunk typing
+precondition(GlideFrameValidity.isValid(portrait: true, sameSize: true, ageSeconds: 2.4, inActiveBatch: false))
+precondition(!GlideFrameValidity.isValid(portrait: true, sameSize: true, ageSeconds: 2.6, inActiveBatch: false))
+precondition(GlideFrameValidity.isValid(portrait: true, sameSize: true, ageSeconds: 3.5, inActiveBatch: true))
+precondition(GlideFrameValidity.isValid(portrait: true, sameSize: true, ageSeconds: 18.0, inActiveBatch: true))
+precondition(!GlideFrameValidity.isValid(portrait: true, sameSize: true, ageSeconds: 26.0, inActiveBatch: true))
+precondition(!GlideFrameValidity.isValid(portrait: false, sameSize: true, ageSeconds: 0.2, inActiveBatch: true))
+
+// 3. Real PhoneInputDelivery delivering 240 ASCII chars (8 x 30-char chunks) across a simulated 3.5s DeviceHub frame stall
+let longDraft = String(repeating: "Management ETA follow-up 2026 ", count: 8) // 240 chars
+precondition(longDraft.count == 240)
+let draftChunks = stride(from: 0, to: longDraft.count, by: 30).map { offset -> String in
+    let s = longDraft.index(longDraft.startIndex, offsetBy: offset)
+    let e = longDraft.index(s, offsetBy: 30)
+    return String(longDraft[s..<e])
+}
+var simulatedElapsed: Double = 0.0
+var deliveredChars = ""
+let batchIDs = ["tap_0"] + (0..<draftChunks.count).map { "txt_\($0)" }
+let fullSummary = await GlideBatchPolicy.runActionBatch(commandIDs: batchIDs) { cid, inBatch in
+    if cid == "tap_0" {
+        try await PhoneInputDelivery.deliver(.tap(x: 0.42, y: 0.91), contextIsValid: {
+            GlideFrameValidity.isValid(portrait: true, sameSize: true, ageSeconds: simulatedElapsed, inActiveBatch: inBatch)
+        }, send: { _ in }, sleep: { _ in })
+    } else {
+        let idx = Int(cid.dropFirst(4))!
+        try await PhoneInputDelivery.deliver(.typeText(draftChunks[idx]), contextIsValid: {
+            // Frame clock climbs past 3.5s (would have died at Chunk 2 under the old 2.5s limit!)
+            GlideFrameValidity.isValid(portrait: true, sameSize: true, ageSeconds: simulatedElapsed, inActiveBatch: inBatch)
+        }, send: { event in
+            if case .character(let ch) = event { deliveredChars.append(ch) }
+        }, sleep: { delay in
+            simulatedElapsed += delay * GlideBatchPolicy.deliveryPace(navigated: false, isTyping: true)
+        })
+    }
+}
+precondition(simulatedElapsed > 3.5, "Simulated typing duration must cross the 2.5s DeviceHub stall cliff")
+precondition(deliveredChars == longDraft, "All 240 chars must arrive intact without truncation")
+precondition(fullSummary.failedCommandIDs.isEmpty && fullSummary.failureReason == nil && fullSummary.lastAckCommandID == "txt_7")
+
+// 4. Mid-batch abort invariant: if leftApp flips false during Chunk 2, Chunks 3..8 MUST abort (0 orphaned tail chars!)
+var abortChars = ""
+var leftAppSimulated = true
+let abortSummary = await GlideBatchPolicy.runActionBatch(commandIDs: batchIDs) { cid, inBatch in
+    if cid == "tap_0" { return }
+    let idx = Int(cid.dropFirst(4))!
+    try await PhoneInputDelivery.deliver(.typeText(draftChunks[idx]), contextIsValid: {
+        leftAppSimulated && GlideFrameValidity.isValid(portrait: true, sameSize: true, ageSeconds: 1.0, inActiveBatch: inBatch)
+    }, send: { event in
+        if case .character(let ch) = event {
+            abortChars.append(ch)
+            if abortChars.count == 42 { leftAppSimulated = false } // Mid Chunk 2!
+        }
+    }, sleep: { _ in })
+}
+precondition(abortChars.count == 42, "Must stop immediately at char 42 with zero orphaned tail chunks")
+precondition(abortSummary.executedCommandIDs == ["tap_0", "txt_0"])
+precondition(abortSummary.failedCommandIDs == ["txt_1", "txt_2", "txt_3", "txt_4", "txt_5", "txt_6", "txt_7"])
+precondition(abortSummary.lastAckCommandID == "txt_7" && abortSummary.failureReason != nil)
+precondition(GlideBatchPolicy.subStepDelayMilliseconds(kind: "computer.text", previousKind: "computer.text") == 30)
+precondition(GlideBatchPolicy.shouldSkipIntermediateSettle(kind: "computer.scroll", nextKind: "computer.scroll"))
+print("DeviceHub 3.5s frame-stall 240-char typing and mid-batch abort invariants passed")
 SWIFT
 swiftc -swift-version 6 -I "$tmp" -L "$tmp" -lCellUse -Xlinker -rpath -Xlinker "$tmp" Examples/SharedBrand/SessionNote.swift Examples/CellUseDemo/{GlideAccount,AccountUsage,GlideCommands,ClientSafetyGate,ReplyPipeline}.swift "$tmp/main.swift" -o "$tmp/check"
 "$tmp/check" "$tmp/reply-store"

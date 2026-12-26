@@ -42,6 +42,29 @@ enum ClientSafetyGate {
         "", "icon", "button", "btn", "field", "input", "text", "text field", "search", "row", "item", "tap"
     ]
 
+    static func goalForbidsSending(_ goal: String) -> Bool {
+        let g = goal.lowercased()
+        let forbidPattern = #"(?:\b(?:don'?t|dont|do\s+not|without|never|not)\s+(?:actually\s+)?(?:send|sending|submit|submitting|post|posting)\b|\bdraft\b)"#
+        if g.range(of: forbidPattern, options: .regularExpression) != nil {
+            // Only override "draft" if user explicitly follows with "and send" / "then send"
+            let explicitSendAfter = #"\b(?:and|then)\s+(?:send|post|submit)\b"#
+            let negatedSend = #"\b(?:don'?t|dont|do\s+not|without|never|not)\s+(?:actually\s+)?(?:send|sending|submit|submitting|post|posting)\b"#
+            if g.range(of: negatedSend, options: .regularExpression) != nil { return true }
+            return g.range(of: explicitSendAfter, options: .regularExpression) == nil
+        }
+        return false
+    }
+
+    static func goalAuthorizesRiskyLabel(_ goal: String, matched: String) -> Bool {
+        let g = goal.lowercased()
+        let m = matched.lowercased()
+        if m.contains("send") && goalForbidsSending(g) { return false }
+        let negatedPattern = #"\b(?:don'?t|dont|do\s+not|without|never|not)\s+(?:actually\s+)?"# + NSRegularExpression.escapedPattern(for: m)
+        if g.range(of: negatedPattern, options: .regularExpression) != nil { return false }
+        let wordPattern = #"\b"# + NSRegularExpression.escapedPattern(for: m) + #"\b"#
+        return g.range(of: wordPattern, options: .regularExpression) != nil
+    }
+
     static func normalizeSecurityText(_ raw: String) -> String {
         let folded = raw.precomposedStringWithCompatibilityMapping
         var out = String()
@@ -167,9 +190,19 @@ enum ClientSafetyGate {
         let boxH = max(64.0, height * 0.075)
         let originX = max(0.0, min(width - boxW, normalizedX * width - boxW / 2.0))
         let originY = max(0.0, min(height - boxH, normalizedY * height - boxH / 2.0))
-        let rect = CGRect(x: originX, y: originY, width: boxW, height: boxH).integral
-        let cropped = image.cropping(to: rect)
-        let ocrText = cropped != nil ? await recognizeButtonText(in: cropped!) : ""
+        let cropRect = CGRect(x: originX, y: originY, width: boxW, height: boxH).integral
+        let cropped = image.cropping(to: cropRect)
+        let ocrResult: (fullText: String, overlapsTap: Bool) = cropped != nil
+            ? await recognizeButtonText(
+                in: cropped!,
+                cropRect: cropRect,
+                imageWidth: width,
+                imageHeight: height,
+                tapNX: normalizedX,
+                tapNY: normalizedY
+            )
+            : ("", false)
+        let ocrText = ocrResult.fullText
 
         let sanitizedOCR = normalizeSecurityText(ocrText)
             .replacingOccurrences(of: "don't allow", with: "", options: .caseInsensitive)
@@ -181,14 +214,15 @@ enum ClientSafetyGate {
         if !sanitizedOCR.isEmpty,
            let range = sanitizedOCR.range(of: riskyButtonPattern, options: [.regularExpression, .caseInsensitive]) {
             let matched = String(sanitizedOCR[range])
-            if !goal.lowercased().contains(matched.lowercased()) {
+            if !goalAuthorizesRiskyLabel(goal, matched: matched) {
                 return "Target control near '\(matched)' requires your confirmation."
             }
         }
 
         // 2. Sub-millisecond pixel check for unlabeled icon-only destructive red buttons or right-edge Send badges.
-        // Skip the icon-only Send heuristic when OCR confirms a non-risky text label (e.g., "Apply", "Select", "Done").
-        let hasSafeTextLabel = ocrText.trimmingCharacters(in: .whitespacesAndNewlines).count >= 3
+        // Only suppress the icon-only Send heuristic when OCR text ACTUALLY OVERLAPS the tapped button itself
+        // (never from drafted words sitting in an adjacent TextField to the left of WhatsApp's green Send circle!).
+        let hasSafeTextLabel = ocrResult.overlapsTap
         if let iconRisk = inspectIconPixels(
             image: image,
             normalizedX: normalizedX,
@@ -293,8 +327,10 @@ enum ClientSafetyGate {
         }
 
         // Right-edge composer / top-right nav Send badge (unlabeled blue/green circle with white arrow/paper-plane glyph).
+        // Never allow Send when goal asks to draft or negates sending ("without sending", "don't send"), nor from "message" alone.
         let inSendZone = normalizedX > 0.79 && (normalizedY > 0.42 || normalizedY < 0.16)
-        let allowsSend = ["send", "reply", "message", "post", "submit"].contains { goalLower.contains($0) }
+        let forbidsSend = goalForbidsSending(goalLower)
+        let allowsSend = !forbidsSend && (goalLower.range(of: #"\b(send|post|submit)\b"#, options: .regularExpression) != nil)
         if !hasSafeTextLabel && inSendZone && !allowsSend && sendAccent * 100 >= samples * 26 && whiteGlyph * 100 >= samples * 3 {
             return "Target looks like an icon-only Send button."
         }
@@ -302,7 +338,14 @@ enum ClientSafetyGate {
         return nil
     }
 
-    private static func recognizeButtonText(in cropped: CGImage) async -> String {
+    private static func recognizeButtonText(
+        in cropped: CGImage,
+        cropRect: CGRect,
+        imageWidth: Double,
+        imageHeight: Double,
+        tapNX: Double,
+        tapNY: Double
+    ) async -> (fullText: String, overlapsTap: Bool) {
         await Task.detached(priority: .userInitiated) {
             let request = VNRecognizeTextRequest()
             request.recognitionLevel = .fast
@@ -310,13 +353,28 @@ enum ClientSafetyGate {
             do {
                 try VNImageRequestHandler(cgImage: cropped, options: [:]).perform([request])
             } catch {
-                return ""
+                return ("", false)
             }
-            return (request.results ?? [])
-                .compactMap { $0.topCandidates(1).first }
-                .filter { $0.confidence >= 0.45 }
-                .map(\.string)
-                .joined(separator: " ")
+            var strings: [String] = []
+            var overlaps = false
+            for obs in request.results ?? [] {
+                guard let top = obs.topCandidates(1).first, top.confidence >= 0.45 else { continue }
+                let str = top.string.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !str.isEmpty else { continue }
+                strings.append(str)
+                if str.count >= 3 {
+                    let bb = obs.boundingBox
+                    let minX = (Double(cropRect.origin.x) + Double(bb.minX) * Double(cropRect.width)) / imageWidth
+                    let maxX = (Double(cropRect.origin.x) + Double(bb.maxX) * Double(cropRect.width)) / imageWidth
+                    let minY = (Double(cropRect.origin.y) + (1.0 - Double(bb.maxY)) * Double(cropRect.height)) / imageHeight
+                    let maxY = (Double(cropRect.origin.y) + (1.0 - Double(bb.minY)) * Double(cropRect.height)) / imageHeight
+                    if tapNX >= (minX - 0.015) && tapNX <= (maxX + 0.015) &&
+                        tapNY >= (minY - 0.025) && tapNY <= (maxY + 0.025) {
+                        overlaps = true
+                    }
+                }
+            }
+            return (strings.joined(separator: " "), overlaps)
         }.value
     }
 }

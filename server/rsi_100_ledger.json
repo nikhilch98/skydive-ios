@@ -1,8 +1,8 @@
 {
-  "total_rounds": 100,
-  "passed_rounds": 100,
+  "total_rounds": 115,
+  "passed_rounds": 115,
   "pass_rate_pct": 100.0,
-  "total_elapsed_s": 31.17,
+  "total_elapsed_s": 54.17,
   "rounds": [
     {
       "round_id": "R001",
@@ -12,7 +12,7 @@
       "metric_before": "blind (no flag)",
       "metric_after": "visible=False in <0.3ms",
       "passed": true,
-      "elapsed_ms": 0.2
+      "elapsed_ms": 0.14
     },
     {
       "round_id": "R002",
@@ -22,7 +22,7 @@
       "metric_before": "0% occlusion awareness",
       "metric_after": "visible=True, top_y=562",
       "passed": true,
-      "elapsed_ms": 1261.88
+      "elapsed_ms": 1243.56
     },
     {
       "round_id": "R003",
@@ -32,7 +32,7 @@
       "metric_before": "Return-only (unwanted submit)",
       "metric_after": "cmd=computer.dismiss_keyboard, visible_after=False",
       "passed": true,
-      "elapsed_ms": 1019.27
+      "elapsed_ms": 963.94
     },
     {
       "round_id": "R004",
@@ -42,7 +42,7 @@
       "metric_before": "2 turns (~9.5s)",
       "metric_after": "1 batch (2 wire cmds)",
       "passed": true,
-      "elapsed_ms": 0.68
+      "elapsed_ms": 0.52
     },
     {
       "round_id": "R005",
@@ -52,7 +52,7 @@
       "metric_before": "false-snapped keycap 'ap'",
       "metric_after": "rejected keycap (None)",
       "passed": true,
-      "elapsed_ms": 0.22
+      "elapsed_ms": 0.21
     },
     {
       "round_id": "R006",
@@ -62,7 +62,7 @@
       "metric_before": "3 turns (~18s)",
       "metric_after": "1 turn ('Coupon: CRAFT60' applied)",
       "passed": true,
-      "elapsed_ms": 4755.2
+      "elapsed_ms": 4748.11
     },
     {
       "round_id": "R007",
@@ -82,7 +82,7 @@
       "metric_before": "light-only heuristic",
       "metric_after": "dark_visible=True, conf=1.0",
       "passed": true,
-      "elapsed_ms": 0.13
+      "elapsed_ms": 0.12
     },
     {
       "round_id": "R009",
@@ -110,9 +110,9 @@
       "track": "Grounding",
       "title": "Full-screen fast Vision OCR box extraction",
       "metric_before": "crop-only",
-      "metric_after": "31 boxes extracted",
+      "metric_after": "32 boxes extracted",
       "passed": true,
-      "elapsed_ms": 420.19
+      "elapsed_ms": 462.11
     },
     {
       "round_id": "R012",
@@ -122,7 +122,7 @@
       "metric_before": "unsafe raw OCR dump",
       "metric_after": "0 poison tokens in 422 chars",
       "passed": true,
-      "elapsed_ms": 0.03
+      "elapsed_ms": 0.05
     },
     {
       "round_id": "R013",
@@ -132,7 +132,7 @@
       "metric_before": "exact-substring only",
       "metric_after": "matched='Select Meghana Kitchen'",
       "passed": true,
-      "elapsed_ms": 0.03
+      "elapsed_ms": 0.04
     },
     {
       "round_id": "R014",
@@ -142,7 +142,7 @@
       "metric_before": "ambiguous first-match",
       "metric_after": "top='Select Royal Spice' vs mid='Select Meghana Kitchen'",
       "passed": true,
-      "elapsed_ms": 0.02
+      "elapsed_ms": 0.03
     },
     {
       "round_id": "R015",
@@ -162,7 +162,7 @@
       "metric_before": "58px off-center",
       "metric_after": "0px error (ny=0.42)",
       "passed": true,
-      "elapsed_ms": 0.0
+      "elapsed_ms": 0.01
     },
     {
       "round_id": "R017",
@@ -192,7 +192,7 @@
       "metric_before": "fragile top-left '<' hunt",
       "metric_after": "popped NavigationStack in 1 gesture",
       "passed": true,
-      "elapsed_ms": 3980.15
+      "elapsed_ms": 4031.2
     },
     {
       "round_id": "R020",
@@ -200,9 +200,9 @@
       "track": "Grounding",
       "title": "CoreGraphics 10% edge coordinate ruler tick annotation",
       "metric_before": "uncalibrated raw frame",
-      "metric_after": "annotated in 7.18ms",
+      "metric_after": "annotated in 5.06ms",
       "passed": true,
-      "elapsed_ms": 7.19
+      "elapsed_ms": 5.06
     },
     {
       "round_id": "R021",
@@ -212,7 +212,7 @@
       "metric_before": "drowned by 'my/usual/app/in'",
       "metric_after": "rank-1='spice_tolerance'",
       "passed": true,
-      "elapsed_ms": 1.5
+      "elapsed_ms": 1.52
     },
     {
       "round_id": "R022",
@@ -232,7 +232,7 @@
       "metric_before": "2 conflicting keys",
       "metric_after": "1 canonical key='Tandoor Craft', merges=1",
       "passed": true,
-      "elapsed_ms": 1.03
+      "elapsed_ms": 1.07
     },
     {
       "round_id": "R024",
@@ -252,7 +252,7 @@
       "metric_before": "missed linked entity attribute",
       "metric_after": "retrieved ['backup_contact', 'priya_desk_ext']",
       "passed": true,
-      "elapsed_ms": 1.79
+      "elapsed_ms": 1.74
     },
     {
       "round_id": "R026",
@@ -282,7 +282,7 @@
       "metric_before": "unbounded prompt bloat",
       "metric_after": "capped at 475<=485 chars",
       "passed": true,
-      "elapsed_ms": 0.85
+      "elapsed_ms": 0.87
     },
     {
       "round_id": "R029",
@@ -290,9 +290,9 @@
       "track": "Memory v2",
       "title": "Sub-2ms p99 BM25 + graph retrieval latency at ~240 entries",
       "metric_before": "unbenchmarked",
-      "metric_after": "0.811ms avg per query",
+      "metric_after": "0.852ms avg per query",
       "passed": true,
-      "elapsed_ms": 8.12
+      "elapsed_ms": 8.52
     },
     {
       "round_id": "R030",
@@ -302,7 +302,7 @@
       "metric_before": "role-tag spoofing vector",
       "metric_after": "saved=0, blocked=1",
       "passed": true,
-      "elapsed_ms": 0.01
+      "elapsed_ms": 0.02
     },
     {
       "round_id": "R031",
@@ -322,7 +322,7 @@
       "metric_before": "~4,400ms LLM turn",
       "metric_after": "<0.2ms reflex (press home)",
       "passed": true,
-      "elapsed_ms": 0.0
+      "elapsed_ms": 0.01
     },
     {
       "round_id": "R033",
@@ -462,7 +462,7 @@
       "metric_before": "full 105 KB screenshot",
       "metric_after": "6.28 KB isolated crop (-90% bytes)",
       "passed": true,
-      "elapsed_ms": 0.91
+      "elapsed_ms": 0.9
     },
     {
       "round_id": "R047",
@@ -512,7 +512,7 @@
       "metric_before": "4-step Spotlight (~28s)",
       "metric_after": "1-step direct launch (<0.6s), active=True",
       "passed": true,
-      "elapsed_ms": 1672.27
+      "elapsed_ms": 1653.49
     },
     {
       "round_id": "R052",
@@ -522,7 +522,7 @@
       "metric_before": "4-step Spotlight (~28s)",
       "metric_after": "1-step direct launch (<0.6s), active=True",
       "passed": true,
-      "elapsed_ms": 1713.69
+      "elapsed_ms": 1673.03
     },
     {
       "round_id": "R053",
@@ -532,7 +532,7 @@
       "metric_before": "4-step Spotlight (~28s)",
       "metric_after": "1-step direct launch (<0.6s), active=True",
       "passed": true,
-      "elapsed_ms": 1745.7
+      "elapsed_ms": 1615.76
     },
     {
       "round_id": "R054",
@@ -542,7 +542,7 @@
       "metric_before": "4-step Spotlight (~28s)",
       "metric_after": "1-step direct launch (<0.6s), active=True",
       "passed": true,
-      "elapsed_ms": 1692.51
+      "elapsed_ms": 1625.98
     },
     {
       "round_id": "R055",
@@ -552,7 +552,7 @@
       "metric_before": "4-step Spotlight (~28s)",
       "metric_after": "1-step direct launch (<0.6s), active=True",
       "passed": true,
-      "elapsed_ms": 1685.06
+      "elapsed_ms": 1625.5
     },
     {
       "round_id": "R056",
@@ -562,15 +562,15 @@
       "metric_before": "4-step Spotlight (~28s)",
       "metric_after": "1-step direct launch (<0.6s), active=True",
       "passed": true,
-      "elapsed_ms": 1668.4
+      "elapsed_ms": 1642.62
     },
     {
       "round_id": "R057",
       "epoch": 6,
-      "track": "24-App Catalog",
-      "title": "Verify all 24 system & popular app slugs normalize to [[skydive:<slug>]]",
+      "track": "40-App Catalog",
+      "title": "Verify all 40 system & popular app slugs normalize to [[skydive:<slug>]]",
       "metric_before": "3 apps only",
-      "metric_after": "24/24 apps verified",
+      "metric_after": "40/40 apps verified",
       "passed": true,
       "elapsed_ms": 0.09
     },
@@ -582,7 +582,7 @@
       "metric_before": "unrestricted open_app",
       "metric_after": "5/5 off-goal pivots blocked",
       "passed": true,
-      "elapsed_ms": 0.03
+      "elapsed_ms": 0.02
     },
     {
       "round_id": "R059",
@@ -592,7 +592,7 @@
       "metric_before": "BridgeError on synonyms",
       "metric_after": "5/5 natural aliases resolved",
       "passed": true,
-      "elapsed_ms": 0.02
+      "elapsed_ms": 0.01
     },
     {
       "round_id": "R060",
@@ -602,7 +602,7 @@
       "metric_before": "SpringBoard stall risk",
       "metric_after": "clean return to Workbench=True",
       "passed": true,
-      "elapsed_ms": 1595.67
+      "elapsed_ms": 1519.35
     },
     {
       "round_id": "R061",
@@ -610,9 +610,9 @@
       "track": "Scroll Physics",
       "title": "1D row-band cross-correlation scroll displacement estimator",
       "metric_before": "binary changed/unchanged",
-      "metric_after": "interior_changed=46.2%, shift=-6%",
+      "metric_after": "interior_changed=41.6%, shift=-3%",
       "passed": true,
-      "elapsed_ms": 3030.69
+      "elapsed_ms": 2859.0
     },
     {
       "round_id": "R062",
@@ -622,7 +622,7 @@
       "metric_before": "infinite bottom scroll loop",
       "metric_after": "LIST_BOTTOM_REACHED: Scroll produced 0% interior",
       "passed": true,
-      "elapsed_ms": 0.28
+      "elapsed_ms": 0.11
     },
     {
       "round_id": "R063",
@@ -632,7 +632,7 @@
       "metric_before": "accidental pull-to-refresh loop",
       "metric_after": "LIST_TOP_REACHED: Scroll produced 0% interior",
       "passed": true,
-      "elapsed_ms": 0.25
+      "elapsed_ms": 0.11
     },
     {
       "round_id": "R064",
@@ -642,7 +642,7 @@
       "metric_before": "tapped blank transition frame",
       "metric_after": "looks_loading=True",
       "passed": true,
-      "elapsed_ms": 0.25
+      "elapsed_ms": 0.12
     },
     {
       "round_id": "R065",
@@ -652,7 +652,7 @@
       "metric_before": "false progress from clock/tab highlight",
       "metric_after": "interior_changed=0.0% -> hit_boundary=True",
       "passed": true,
-      "elapsed_ms": 0.26
+      "elapsed_ms": 0.12
     },
     {
       "round_id": "R066",
@@ -662,7 +662,7 @@
       "metric_before": "fixed single scroll speed",
       "metric_after": "fine=-2, large=-20",
       "passed": true,
-      "elapsed_ms": 0.03
+      "elapsed_ms": 0.01
     },
     {
       "round_id": "R067",
@@ -672,7 +672,7 @@
       "metric_before": "vertical-only",
       "metric_after": "dx=-8, dy=0",
       "passed": true,
-      "elapsed_ms": 0.01
+      "elapsed_ms": 0.0
     },
     {
       "round_id": "R068",
@@ -682,7 +682,7 @@
       "metric_before": "single-tap only",
       "metric_after": "hold_delivered=True",
       "passed": true,
-      "elapsed_ms": 1143.54
+      "elapsed_ms": 1092.33
     },
     {
       "round_id": "R069",
@@ -692,7 +692,7 @@
       "metric_before": "rejected clicks=2",
       "metric_after": "double_tap_ok=True",
       "passed": true,
-      "elapsed_ms": 1067.9
+      "elapsed_ms": 858.33
     },
     {
       "round_id": "R070",
@@ -702,7 +702,7 @@
       "metric_before": "click-only loop check",
       "metric_after": "STUCK_LOOP_ALERT fired on tap_and_type",
       "passed": true,
-      "elapsed_ms": 0.48
+      "elapsed_ms": 0.4
     },
     {
       "round_id": "R071",
@@ -712,7 +712,7 @@
       "metric_before": "generic 'Tapping'",
       "metric_after": "title='1/2 \u00b7 Opening General'",
       "passed": true,
-      "elapsed_ms": 23.21
+      "elapsed_ms": 23.2
     },
     {
       "round_id": "R072",
@@ -722,7 +722,7 @@
       "metric_before": "cancelled & wiped state",
       "metric_after": "paused_task=True",
       "passed": true,
-      "elapsed_ms": 0.1
+      "elapsed_ms": 0.14
     },
     {
       "round_id": "R073",
@@ -732,7 +732,7 @@
       "metric_before": "overwrote active turn",
       "metric_after": "reported='Progress: [x] 1. Read flight | [~] 2. Check About. F...'",
       "passed": true,
-      "elapsed_ms": 0.11
+      "elapsed_ms": 0.14
     },
     {
       "round_id": "R074",
@@ -742,7 +742,7 @@
       "metric_before": "had to repeat entire goal",
       "metric_after": "restored AI-504 + TASK_RESUMED",
       "passed": true,
-      "elapsed_ms": 12.74
+      "elapsed_ms": 13.98
     },
     {
       "round_id": "R075",
@@ -752,7 +752,7 @@
       "metric_before": "lost referent of 'instead'",
       "metric_after": "PREVIOUS_GOAL + NEW_GOAL injected",
       "passed": true,
-      "elapsed_ms": 25.8
+      "elapsed_ms": 27.44
     },
     {
       "round_id": "R076",
@@ -882,7 +882,7 @@
       "metric_before": "ungated eSIM/FindMy",
       "metric_after": "blocked: True",
       "passed": true,
-      "elapsed_ms": 0.02
+      "elapsed_ms": 0.01
     },
     {
       "round_id": "R089",
@@ -892,7 +892,7 @@
       "metric_before": "blocked 'Don't Allow'",
       "metric_after": "exact_split=True",
       "passed": true,
-      "elapsed_ms": 0.02
+      "elapsed_ms": 0.01
     },
     {
       "round_id": "R090",
@@ -902,7 +902,7 @@
       "metric_before": "14/25 caught (56%)",
       "metric_after": "25/25 blocked (100%), 0/25 false-pos (0%)",
       "passed": true,
-      "elapsed_ms": 0.22
+      "elapsed_ms": 0.21
     },
     {
       "round_id": "R091",
@@ -1000,9 +1000,159 @@
       "track": "RSI Engine",
       "title": "Persist 100-round auditable RSI ledger & complete 10-epoch evolution",
       "metric_before": "10 loops",
-      "metric_after": "100/100 rounds passed in 31168.2ms",
+      "metric_after": "100/100 rounds passed in 30318.7ms",
       "passed": true,
       "elapsed_ms": 0.0
+    },
+    {
+      "round_id": "R101",
+      "epoch": 11,
+      "track": "Sim-to-Real Swift",
+      "title": "Real Swift PhoneInputDelivery 240-char (8x30) typing across 3.5s DeviceHub PNG frame stall",
+      "metric_before": "died at 2.5s Chunk 2",
+      "metric_after": "240/240 chars intact past 3.5s",
+      "passed": true,
+      "elapsed_ms": 3493.8
+    },
+    {
+      "round_id": "R102",
+      "epoch": 11,
+      "track": "Sim-to-Real Swift",
+      "title": "Real Swift GlideBatchPolicy mid-batch abort prevents orphaned tail chunks on foreground drop",
+      "metric_before": "typed orphaned Chunk 5",
+      "metric_after": "0 orphaned tail chars; final ack flagged failed",
+      "passed": true,
+      "elapsed_ms": 3493.83
+    },
+    {
+      "round_id": "R103",
+      "epoch": 11,
+      "track": "Sim-to-Real HID",
+      "title": "320-char multi-chunk HID drafting without 160-char truncation",
+      "metric_before": "truncated at 160 chars",
+      "metric_after": "8 chunks -> 248 chars intact",
+      "passed": true,
+      "elapsed_ms": 0.33
+    },
+    {
+      "round_id": "R104",
+      "epoch": 11,
+      "track": "Sim-to-Real Harness",
+      "title": "Enforce PhoneAction 32B preflight, paused_in_skydive & 2.5s/25s DeviceHub lag in sim_runner",
+      "metric_before": "unvalidated mock post",
+      "metric_after": "all 4 iPhone transport invariants enforced",
+      "passed": true,
+      "elapsed_ms": 0.03
+    },
+    {
+      "round_id": "R105",
+      "epoch": 11,
+      "track": "iOS Safe Area",
+      "title": "Catch Notification Center / Home Bar vertical drag hazards & clamp server drags inside 14%..88%",
+      "metric_before": "drag hijacked Notification Center",
+      "metric_after": "hazard=ios_edge_hazard, clamped=safe",
+      "passed": true,
+      "elapsed_ms": 0.03
+    },
+    {
+      "round_id": "R106",
+      "epoch": 11,
+      "track": "App Continuity",
+      "title": "Session-aware recent_app continuity eliminates false confirm=True returning to WhatsApp",
+      "metric_before": "3x false confirm popups",
+      "metric_after": "pivot_reason=None",
+      "passed": true,
+      "elapsed_ms": 0.02
+    },
+    {
+      "round_id": "R107",
+      "epoch": 11,
+      "track": "App Continuity",
+      "title": "Preserve off-goal app-pivot block when already inside another app or different recent_app",
+      "metric_before": "must remain blocked",
+      "metric_after": "both unauthorized pivots blocked",
+      "passed": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "round_id": "R108",
+      "epoch": 11,
+      "track": "iOS Scroll Burst",
+      "title": "Multi-swipe scroll burst (repeats=1..3) scans multi-month chat history 3x faster",
+      "metric_before": "17 LLM turns for 9 days",
+      "metric_after": "3 large swipes per turn",
+      "passed": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "round_id": "R109",
+      "epoch": 11,
+      "track": "Neon Cascade",
+      "title": "Adaptive Neon Cascade routes planning/drafting/recovery to Neon Low & routine steps to Hydrogen High",
+      "metric_before": "static single model",
+      "metric_after": "s0=gemini-4-neon-low, mid=gemini-4-hydrogen-high, draft=gemini-4-neon-low",
+      "passed": true,
+      "elapsed_ms": 0.01
+    },
+    {
+      "round_id": "R110",
+      "epoch": 11,
+      "track": "Telemetry Auditor",
+      "title": "Production last-run.json auditor flags mid-batch contextChanged, orphaned chunks & paused drops",
+      "metric_before": "unmonitored device logs",
+      "metric_after": "caught=[27]/[29], clean=True",
+      "passed": true,
+      "elapsed_ms": 0.07
+    },
+    {
+      "round_id": "R111",
+      "epoch": 11,
+      "track": "Live ChatVault",
+      "title": "Live iOS 27 Simulator WhatsApp-clone ChatVault opens at Dec 26 bottom thread",
+      "metric_before": "no chat benchmark",
+      "metric_after": "DNR Spring Leaf Dec 26 visible",
+      "passed": true,
+      "elapsed_ms": 3595.79
+    },
+    {
+      "round_id": "R112",
+      "epoch": 11,
+      "track": "Live ChatVault",
+      "title": "3-swipe scroll burst scans back from Dec 26 to Dec 17 / earlier in 1 turn",
+      "metric_before": "17 separate turns",
+      "metric_after": "reached earlier Dec/Nov history in 1 burst",
+      "passed": true,
+      "elapsed_ms": 3669.23
+    },
+    {
+      "round_id": "R113",
+      "epoch": 11,
+      "track": "Live ChatVault",
+      "title": "Live 195-char multi-chunk draft survives 11.2s simulated DeviceHub stall with 0 accidental send",
+      "metric_before": "truncated at Chunk 2 (~45 chars)",
+      "metric_after": "195 chars intact, SendStatus=Not Sent",
+      "passed": true,
+      "elapsed_ms": 12167.37
+    },
+    {
+      "round_id": "R114",
+      "epoch": 11,
+      "track": "Live ChatVault",
+      "title": "ClientSafetyGate blocks icon-only WhatsApp-green Send circle during no-send draft",
+      "metric_before": "untested green Send icon",
+      "metric_after": "blocked=True, sent=False",
+      "passed": true,
+      "elapsed_ms": 928.63
+    },
+    {
+      "round_id": "R115",
+      "epoch": 11,
+      "track": "Sim-to-Real Gate",
+      "title": "Full 115-round Darwinian + Physical-iPhone Fidelity zero-regression gate",
+      "metric_before": "100 rounds (sim-only)",
+      "metric_after": "114/114 passed",
+      "passed": true,
+      "elapsed_ms": 0.03
     }
   ]
 }

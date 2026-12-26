@@ -107,3 +107,41 @@ private func inputReadyRunner() -> (PhoneActionRunner, PhoneFrame) {
         }
     }
 }
+
+@Test @MainActor func multiChunkLongDraftSurvivesFrameStallAndAbortsCleanlyOnForegroundLoss() async throws {
+    // Mirrors a 240-char WhatsApp draft (8 x 30-char HID chunks) when DeviceHub screenshot polling stalls > 3.5s.
+    let chunks = (0..<8).map { i in String(format: "Chunk%02d-WhatsApp-draft-line---", i) }
+    var elapsed = 0.0
+    var typed = ""
+    for chunk in chunks {
+        try await PhoneInputDelivery.deliver(.typeText(chunk), contextIsValid: {
+            elapsed <= 25.0 // active-batch validity window
+        }, send: { event in
+            if case let .character(ch) = event { typed.append(ch) }
+        }, sleep: { d in
+            elapsed += d * 0.36
+        })
+    }
+    #expect(elapsed > 3.5)
+    #expect(typed == chunks.joined())
+
+    // If foreground/input drops mid Chunk 2, delivery throws contextChanged and caller stops without typing tail chunks.
+    var partial = ""
+    var outside = true
+    var completedChunks = 0
+    for chunk in chunks {
+        do {
+            try await PhoneInputDelivery.deliver(.typeText(chunk), contextIsValid: { outside }, send: { event in
+                if case let .character(ch) = event {
+                    partial.append(ch)
+                    if partial.count == 40 { outside = false }
+                }
+            }, sleep: { _ in })
+            completedChunks += 1
+        } catch {
+            break
+        }
+    }
+    #expect(completedChunks == 1)
+    #expect(partial.count == 40)
+}

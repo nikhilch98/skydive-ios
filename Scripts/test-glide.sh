@@ -75,12 +75,41 @@ precondition(redBlocked != nil)
 let redAllowed = await ClientSafetyGate.inspectNormalizedTap(pngData: redPNG, normalizedX: 0.50, normalizedY: 0.86, goal: "Delete this note")
 precondition(redAllowed == nil)
 
-// Icon-only right-edge blue Send badge caught without text unless goal explicitly says "send"
+// Icon-only right-edge blue Send badge caught without text unless goal explicitly says "send" (and never when "without sending" / "draft")
 let sendPNG = iconBadgeSample(redDestructive: false)
 let sendBlocked = await ClientSafetyGate.inspectNormalizedTap(pngData: sendPNG, normalizedX: 0.90, normalizedY: 0.84, goal: "Summarize draft")
 precondition(sendBlocked != nil)
+let draftNoSendBlocked = await ClientSafetyGate.inspectNormalizedTap(pngData: sendPNG, normalizedX: 0.90, normalizedY: 0.84, goal: "Draft a polite message in the group without sending it")
+precondition(draftNoSendBlocked != nil)
+let dontSendBlocked = await ClientSafetyGate.inspectNormalizedTap(pngData: sendPNG, normalizedX: 0.90, normalizedY: 0.84, goal: "Draft a message on the text box in the group, but dont send it")
+precondition(dontSendBlocked != nil)
+let labeledSendDraftBlocked = await ClientSafetyGate.inspectNormalizedTap(pngData: try sample(["Send"]).screenshotPNG, normalizedX: x, normalizedY: y, goal: "Draft a message without sending it")
+precondition(labeledSendDraftBlocked != nil)
 let sendAllowed = await ClientSafetyGate.inspectNormalizedTap(pngData: sendPNG, normalizedX: 0.90, normalizedY: 0.84, goal: "Send the message")
 precondition(sendAllowed == nil)
+
+// Real WhatsApp composer regression: green icon-only Send circle sitting right next to drafted text must STILL be blocked!
+func whatsappComposerSample() -> Data {
+    let image = NSImage(size: NSSize(width: 600, height: 1000))
+    image.lockFocus()
+    NSColor.white.setFill()
+    NSRect(x: 0, y: 0, width: 600, height: 1000).fill()
+    // Draft text ending just 12px left of the green Send circle (AppKit y=148 -> normalizedY=0.84)
+    ("pit. Thanks!" as NSString).draw(at: CGPoint(x: 340, y: 148), withAttributes: [.font: NSFont.systemFont(ofSize: 22), .foregroundColor: NSColor.black])
+    NSColor(calibratedRed: 0.10, green: 0.78, blue: 0.35, alpha: 1.0).setFill()
+    NSBezierPath(ovalIn: NSRect(x: 526, y: 138, width: 44, height: 44)).fill()
+    NSColor.white.setFill()
+    NSRect(x: 544, y: 150, width: 8, height: 20).fill()
+    image.unlockFocus()
+    return NSBitmapImageRep(data: image.tiffRepresentation!)!.representation(using: .png, properties: [:])!
+}
+let waGreenBlocked = await ClientSafetyGate.inspectNormalizedTap(
+    pngData: whatsappComposerSample(),
+    normalizedX: 0.913,
+    normalizedY: 0.84,
+    goal: "Draft a polite follow-up message in the group without sending it"
+)
+precondition(waGreenBlocked != nil)
 
 let duplicate = try await agent.nextAction(for: sample(["General","General"]))
 precondition(duplicate.action == .finish)

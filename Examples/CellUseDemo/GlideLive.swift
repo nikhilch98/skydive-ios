@@ -1031,12 +1031,17 @@ private final class ConfirmationNotificationProxy: NSObject, UNUserNotificationC
     }
 
     private func valid(_ f: RemoteDisplayFrame) -> Bool {
-        valid(f, maxAge: 2.5)
+        valid(f, maxAge: GlideFrameValidity.singleStepMaxAge)
     }
 
     private func valid(_ f: RemoteDisplayFrame, maxAge: TimeInterval) -> Bool {
-        f.metadata.orientation == .portrait && f.image.width == Int(originalSize.width) &&
-            f.image.height == Int(originalSize.height) && (0...maxAge).contains(-f.metadata.receivedAt.timeIntervalSinceNow)
+        let inBatch = maxAge > GlideFrameValidity.singleStepMaxAge
+        return GlideFrameValidity.isValid(
+            portrait: f.metadata.orientation == .portrait,
+            sameSize: f.image.width == Int(originalSize.width) && f.image.height == Int(originalSize.height),
+            ageSeconds: -f.metadata.receivedAt.timeIntervalSinceNow,
+            inActiveBatch: inBatch
+        )
     }
 
     private func receive(_ bytes: Data, _ model: ProbeModel, arrival: Double) async throws {
@@ -1220,18 +1225,7 @@ private final class ConfirmationNotificationProxy: NSObject, UNUserNotificationC
                     guard transition == current, streaming, leftApp == model.backgrounded,
                           frameTime > max(lastAction, shareAfter) else { throw GlideError("Screen changed.") }
                 } else {
-                    // Micro-batch sub-step: fast cadence between consecutive text chunks (30 ms),
-                    // brief settle after tap before first text chunk (120 ms), or scroll burst spacing (140 ms).
-                    let subDelayMs: Int
-                    if kind == "computer.text" && previousBatchKind == "computer.text" {
-                        subDelayMs = 30
-                    } else if kind == "computer.scroll" && previousBatchKind == "computer.scroll" {
-                        subDelayMs = 140
-                    } else if kind == "computer.text" {
-                        subDelayMs = 120
-                    } else {
-                        subDelayMs = 80
-                    }
+                    let subDelayMs = GlideBatchPolicy.subStepDelayMilliseconds(kind: kind, previousKind: previousBatchKind)
                     try await Task.sleep(for: .milliseconds(subDelayMs), clock: .continuous)
                     guard transition == current, streaming, leftApp == model.backgrounded else {
                         throw GlideError("Screen changed.")
@@ -1452,14 +1446,14 @@ private final class ConfirmationNotificationProxy: NSObject, UNUserNotificationC
                     scrollInFlight = kind == "computer.scroll"
                     defer { scrollInFlight = false }
                     let isTyping: Bool = if case .typeText = action { true } else { false }
-                    let pace = navigated ? 1.0 : (isTyping ? 0.36 : 0.65)
+                    let pace = GlideBatchPolicy.deliveryPace(navigated: navigated, isTyping: isTyping)
                     try await PhoneInputDelivery.deliver(
                         action,
                         settleVertical: kind != "computer.hotkey",
                         contextIsValid: {
                             let frameOK = executedInCurrentBatch
-                                ? (model.latestFrame.map { self.valid($0, maxAge: 25.0) } ?? false)
-                                : (Date().timeIntervalSince(self.frameTime) < 2.5 && model.latestFrame.map { self.valid($0) } == true)
+                                ? (model.latestFrame.map { self.valid($0, maxAge: GlideFrameValidity.activeBatchMaxAge) } ?? false)
+                                : (Date().timeIntervalSince(self.frameTime) < GlideFrameValidity.singleStepMaxAge && model.latestFrame.map { self.valid($0) } == true)
                             return self.transition == current && self.streaming && self.leftApp &&
                                 model.backgrounded && model.inputReady &&
                                 model.session?.id == device.id && frameOK
@@ -1502,7 +1496,7 @@ private final class ConfirmationNotificationProxy: NSObject, UNUserNotificationC
                     let nextKind = (index + 1 < updates.count)
                         ? ((updates[index + 1]["command"] as? [String: Any])?["type"] as? String)
                         : nil
-                    let isScrollBurstMiddle = (kind == "computer.scroll" && nextKind == "computer.scroll")
+                    let isScrollBurstMiddle = GlideBatchPolicy.shouldSkipIntermediateSettle(kind: kind, nextKind: nextKind)
                     if !isScrollBurstMiddle {
                         // At ~1.4 FPS PNG capture on Pro Max screens, waiting for two full frame intervals
                         // in NavigationFeedback burned 2.6s per tap. Wait concisely for the first post-settle frame.
