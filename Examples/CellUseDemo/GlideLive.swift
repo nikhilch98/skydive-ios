@@ -8,6 +8,55 @@ import Foundation
 import UIKit
 import UserNotifications
 
+private final class ConfirmationNotificationProxy: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
+    static let categoryID = "SKYDIVE_CONFIRM_ACTION"
+    static let approveActionID = "SKYDIVE_APPROVE"
+    static let cancelActionID = "SKYDIVE_CANCEL"
+
+    var onDecision: (@Sendable (Bool) -> Void)?
+
+    static func registerCategories() {
+        let approve = UNNotificationAction(
+            identifier: approveActionID,
+            title: "Approve Action",
+            options: [] // Background action: user stays inside target app without context-switching!
+        )
+        let cancel = UNNotificationAction(
+            identifier: cancelActionID,
+            title: "Cancel",
+            options: [.destructive]
+        )
+        let category = UNNotificationCategory(
+            identifier: categoryID,
+            actions: [approve, cancel],
+            intentIdentifiers: [],
+            options: []
+        )
+        UNUserNotificationCenter.current().setNotificationCategories([category])
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        if response.actionIdentifier == Self.approveActionID {
+            onDecision?(true)
+        } else if response.actionIdentifier == Self.cancelActionID {
+            onDecision?(false)
+        }
+        completionHandler()
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound])
+    }
+}
+
 @MainActor @Observable final class GlideLive {
     private(set) var active = false
     private(set) var connected = false
@@ -29,6 +78,7 @@ import UserNotifications
     private(set) var inputs = 0
     @ObservationIgnored private let activity = SessionActivity()
     @ObservationIgnored private let speech = SkydiveSpeech()
+    @ObservationIgnored private let confirmNotificationProxy = ConfirmationNotificationProxy()
     @ObservationIgnored private let wsSession = URLSession(configuration: .ephemeral)
     private var socket: URLSessionWebSocketTask?
 
@@ -54,6 +104,7 @@ import UserNotifications
     private var originalSize = CGSize.zero
     @ObservationIgnored private let launcher = PairedLauncher()
     private var failedLaunches = Set<QuickLaunch>()
+    private var failedDirectLaunches = Set<DirectAppLaunch>()
     private var leftApp = false
     private var shareAfter = Date.distantFuture
 
@@ -77,6 +128,20 @@ import UserNotifications
 
     var pushToTalkMode: Bool {
         SpeechPreferences.pushToTalkEnabled
+    }
+
+    var isSpeakingReply: Bool {
+        speech.speaking
+    }
+
+    private static let stopCommandPhrases: Set<String> = [
+        "stop", "stop!", "stop.", "cancel", "cancel!", "cancel.",
+        "abort", "halt", "pause task", "stop task", "never mind", "nevermind", "wait stop"
+    ]
+
+    static func isStopIntent(_ text: String) -> Bool {
+        let norm = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return stopCommandPhrases.contains(norm)
     }
 
     static var disconnectVPNOnStop: Bool {
@@ -193,13 +258,18 @@ import UserNotifications
     }
 
     func refreshSpeechGate() {
-        let allowVoice = streaming && !turnBusy && pendingConfirmation == nil &&
+        // Keep voice listening open even while turnBusy in Always-On mode (and when Push-to-Talk is pressed)
+        // so the user can interrupt ("Stop!") or steer ("Actually pick Biryani Zone instead") mid-task in real time!
+        let allowVoice = streaming && pendingConfirmation == nil &&
             (!pushToTalkMode || pushToTalkListening)
-        speech.setListeningGate(allowVoice)
+        let allowBargeIn = streaming && pendingConfirmation == nil && !pushToTalkMode
+        speech.setListeningGate(allowVoice, allowTTSBargeIn: allowBargeIn)
     }
 
     func togglePushToTalk() {
-        guard streaming, pushToTalkMode, !turnBusy, pendingConfirmation == nil else { return }
+        guard streaming, pushToTalkMode, pendingConfirmation == nil else { return }
+        // Instant TTS barge-in when tapping Speak while Skydive is talking!
+        speech.interruptSpeaking()
         if pushToTalkListening {
             speech.flushPendingUtterance()
             pushToTalkListening = false
@@ -207,42 +277,120 @@ import UserNotifications
         } else {
             pushToTalkListening = true
             refreshSpeechGate()
-            message = "Listening… tap again when finished."
+            message = turnBusy ? "Listening to steer or stop current task…" : "Listening… tap again when finished."
+        }
+    }
+
+    func interruptActiveTurn() {
+        speech.interruptSpeaking()
+        pushToTalkListening = false
+        guard streaming else { return }
+        if turnBusy {
+            cancelContact()
+            turnBusy = false
+            refreshSpeechGate()
+            message = "Stopped current task. What would you like to do next?"
+            Task {
+                try? await sendJSON(["type": "turn.interrupt"])
+            }
+        } else {
+            refreshSpeechGate()
         }
     }
 
     func submitTextGoal(_ raw: String) {
         let goal = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard streaming, !goal.isEmpty, pendingConfirmation == nil else { return }
+        speech.interruptSpeaking()
         pushToTalkListening = false
         refreshSpeechGate()
         Task { @MainActor [weak self] in
-            await self?.beginTurn(goal: goal)
+            await self?.handleUserUtteranceOrGoal(goal)
+        }
+    }
+
+    private func handleUserUtteranceOrGoal(_ raw: String) async {
+        let goal = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard streaming, !goal.isEmpty, pendingConfirmation == nil else { return }
+        speech.interruptSpeaking()
+        if Self.isStopIntent(goal) {
+            interruptActiveTurn()
+            return
+        }
+        if turnBusy {
+            await steerTurn(newGoal: goal)
+        } else {
+            await beginTurn(goal: goal)
+        }
+    }
+
+    private func deliverConfirmationBanner(summary: String, reason: String) {
+        Task {
+            let center = UNUserNotificationCenter.current()
+            let settings = await center.notificationSettings()
+            let status = settings.authorizationStatus
+            guard status == .authorized || status == .provisional else { return }
+            let content = UNMutableNotificationContent()
+            content.title = "Confirm Skydive Action"
+            content.subtitle = summary
+            content.body = reason + " (Long-press or pull down banner to Approve without leaving this app.)"
+            content.sound = .default
+            content.categoryIdentifier = ConfirmationNotificationProxy.categoryID
+            content.interruptionLevel = .timeSensitive
+            let request = UNNotificationRequest(
+                identifier: "skydive-confirm-active",
+                content: content,
+                trigger: nil
+            )
+            try? await center.add(request)
+        }
+    }
+
+    /// RSI Loop 8: When the user approves inside Skydive (`leftApp == false`), wait up to 12s for them
+    /// to return to the target app (`leftApp == true`) + settle a fresh frame so `GlideCursor.permitsCommand` succeeds!
+    private func waitForTargetAppReturnIfNeeded() async {
+        guard !leftApp else { return }
+        message = "Approved! Switch back to your app to deliver the action…"
+        let deadline = ContinuousClock.now.advanced(by: .seconds(12))
+        while ContinuousClock.now < deadline && streaming && !leftApp {
+            try? await Task.sleep(for: .milliseconds(60), clock: .continuous)
+        }
+        if leftApp {
+            let cutoff = Date().addingTimeInterval(0.30)
+            _ = await snapshotCurrentFramePayload(newerThan: cutoff, requireOutside: true)
         }
     }
 
     func approveConfirmation() {
         guard let pending = pendingConfirmation else { return }
         pendingConfirmation = nil
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["skydive-confirm-active"])
         if issue == .confirmation { issue = nil }
-        if pending.isLocalIntercept {
-            localConfirmContinuation?.resume(returning: true)
-            localConfirmContinuation = nil
-        } else {
-            Task {
-                try? await sendJSON([
+        let cont = localConfirmContinuation
+        localConfirmContinuation = nil
+        Task { @MainActor [weak self] in
+            guard let self else {
+                cont?.resume(returning: false)
+                return
+            }
+            await self.waitForTargetAppReturnIfNeeded()
+            if pending.isLocalIntercept {
+                cont?.resume(returning: true)
+            } else {
+                try? await self.sendJSON([
                     "type": "turn.confirm_response",
                     "confirm_id": pending.id,
                     "approved": true,
                 ])
             }
+            self.refreshSpeechGate()
         }
-        refreshSpeechGate()
     }
 
     func denyConfirmation() {
         guard let pending = pendingConfirmation else { return }
         pendingConfirmation = nil
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["skydive-confirm-active"])
         if issue == .confirmation { issue = nil }
         if pending.isLocalIntercept {
             localConfirmContinuation?.resume(returning: false)
@@ -266,7 +414,10 @@ import UserNotifications
         pendingConfirmation = prompt
         issue = .confirmation
         refreshSpeechGate()
-        if let alertNote = SessionNote(.help, "Confirm in Skydive: \(summary)") {
+        if leftApp {
+            deliverConfirmationBanner(summary: summary, reason: reason)
+        }
+        if let alertNote = SessionNote(.help, "Confirm: \(summary)") {
             display(alertNote, arrival: ProcessInfo.processInfo.systemUptime, speakAloud: false)
         }
         return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
@@ -460,6 +611,7 @@ import UserNotifications
         origin = ProcessInfo.processInfo.systemUptime
         failedInputs = 0; frameTime = .distantPast; lastAction = .distantPast
         failedLaunches.removeAll()
+        failedDirectLaunches.removeAll()
         leftApp = false; checking = false; inputs = 0; receipts.removeAll()
         sentVideoFrames = 0
         turnBusy = false; pendingConfirmation = nil; liveTranscript = ""; currentGoal = ""
@@ -473,15 +625,32 @@ import UserNotifications
         diagnostics.measureStart(meter)
         failure = .connectionFailed
 
+        ConfirmationNotificationProxy.registerCategories()
+        UNUserNotificationCenter.current().delegate = confirmNotificationProxy
+        confirmNotificationProxy.onDecision = { [weak self] approved in
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == id, self.pendingConfirmation != nil else { return }
+                if approved {
+                    self.approveConfirmation()
+                } else {
+                    self.denyConfirmation()
+                }
+            }
+        }
+
         speech.onTranscriptUpdate = { [weak self] partial in
             self?.liveTranscript = partial
+        }
+        speech.onBargeIn = { [weak self] in
+            guard let self, self.generation == id else { return }
+            self.noteExpiry?.cancel()
         }
         speech.onUtterance = { [weak self] spoken in
             guard let self, self.generation == id, self.streaming else { return }
             self.pushToTalkListening = false
             self.refreshSpeechGate()
             Task { @MainActor [weak self] in
-                await self?.beginTurn(goal: spoken)
+                await self?.handleUserUtteranceOrGoal(spoken)
             }
         }
 
@@ -566,6 +735,31 @@ import UserNotifications
         }).value else { return nil }
         sentVideoFrames += 1
         return (b64, targetW, targetH, outside)
+    }
+
+    private func steerTurn(newGoal: String) async {
+        guard streaming, turnBusy, pendingConfirmation == nil else { return }
+        cancelContact()
+        guard let snap = await snapshotCurrentFramePayload() else { return }
+        currentGoal = newGoal
+        refreshSpeechGate()
+        message = "Steering → “\(newGoal)”"
+        display(SessionNote(.progress, "Redirecting…"))
+        do {
+            try await sendJSON([
+                "type": "turn.steer",
+                "goal": newGoal,
+                "outside": snap.outside,
+                "width": snap.width,
+                "height": snap.height,
+                "mime_type": "image/jpeg",
+                "image": snap.b64,
+            ])
+        } catch {
+            turnBusy = false
+            refreshSpeechGate()
+            stop("Lost connection to Antigravity bridge server.", .channelClosed)
+        }
     }
 
     private func beginTurn(goal: String) async {
@@ -807,7 +1001,10 @@ import UserNotifications
             )
             issue = .confirmation
             refreshSpeechGate()
-            if let alertNote = SessionNote(.help, "Confirm in Skydive: \(summary)") {
+            if leftApp {
+                deliverConfirmationBanner(summary: summary, reason: reason)
+            }
+            if let alertNote = SessionNote(.help, "Confirm: \(summary)") {
                 display(alertNote, arrival: arrival, speakAloud: true)
             }
             return
@@ -832,6 +1029,7 @@ import UserNotifications
         var actionCommandIDs = [String]()
         var snapshotCutoff: Date?
         var leftSkydiveInBatch = false
+        var executedInCurrentBatch = false
         var batchReply: SessionNote?
 
         func flushReply() {
@@ -852,8 +1050,10 @@ import UserNotifications
             if kind != "computer.ink" { flushReply() }
             let began = ProcessInfo.processInfo.systemUptime
             let launch = QuickLaunch.parse(body)
+            let directLaunch = launch == nil ? DirectAppLaunch.parse(body) : nil
             let actionKind: GlideReport.Kind
             if let launch { actionKind = launch == .routine ? .shortcut : .launch }
+            else if directLaunch != nil { actionKind = .launch }
             else { actionKind = GlideCursor.requestsHome(body) ? .home : .init(command: kind) }
 
             if kind == "computer.ink" || kind == "computer.annotations.clear" {
@@ -923,22 +1123,30 @@ import UserNotifications
             do {
                 let current = transition
                 guard streaming, leftApp == model.backgrounded,
-                      launch != nil || GlideCursor.permitsCommand(body, outsideApp: leftApp) else {
+                      launch != nil || directLaunch != nil || GlideCursor.permitsCommand(body, outsideApp: leftApp) else {
                     throw GlideError("Screen control paused.")
                 }
-                guard feedback.accepts(arrival: arrival, kind: kind) else {
-                    cmdIssue = .oldView
-                    throw GlideError("Waiting for a command based on the new screen.")
-                }
+                if !executedInCurrentBatch {
+                    guard feedback.accepts(arrival: arrival, kind: kind) else {
+                        cmdIssue = .oldView
+                        throw GlideError("Waiting for a command based on the new screen.")
+                    }
 
-                let until = ContinuousClock.now.advanced(by: .milliseconds(1200))
-                try await frameGate.wait(until: until) {
-                    frameTime <= max(lastAction, shareAfter) && transition == current
+                    let until = ContinuousClock.now.advanced(by: .milliseconds(1200))
+                    try await frameGate.wait(until: until) {
+                        frameTime <= max(lastAction, shareAfter) && transition == current
+                    }
+                    diagnostics.frameWait(since: began)
+                    cmdIssue = transition != current ? .screenChanged : (!model.inputReady ? .inputUnavailable : .frameTimeout)
+                    guard transition == current, streaming, leftApp == model.backgrounded,
+                          frameTime > max(lastAction, shareAfter) else { throw GlideError("Screen changed.") }
+                } else {
+                    // Micro-batch sub-step (e.g. typing chunks or Return right after focusing a field): brief focus settle.
+                    try await Task.sleep(for: .milliseconds(kind == "computer.text" ? 160 : 80), clock: .continuous)
+                    guard transition == current, streaming, leftApp == model.backgrounded else {
+                        throw GlideError("Screen changed.")
+                    }
                 }
-                diagnostics.frameWait(since: began)
-                cmdIssue = transition != current ? .screenChanged : (!model.inputReady ? .inputUnavailable : .frameTimeout)
-                guard transition == current, streaming, leftApp == model.backgrounded,
-                      frameTime > max(lastAction, shareAfter) else { throw GlideError("Screen changed.") }
                 cmdIssue = actionKind == .unknown ? .unsupported : .invalidAction
 
                 if kind == "computer.wait" || kind == "computer.sleep" {
@@ -946,6 +1154,38 @@ import UserNotifications
                     try await Task.sleep(for: .seconds(min(2, max(0, seconds))))
                 } else if kind == "computer.inspect" {
                     // Handled via post-command frame snapshot.
+                } else if let directLaunch {
+                    cmdIssue = checking ? .safetyCheck : .inputUnavailable
+                    guard !checking, !touching, cursor.dragStart == nil, model.inputReady,
+                          let device, model.session?.id == device.id, model.latestFrame.map(valid) == true,
+                          !UserDefaults.standard.bool(forKey: "launch.disabled"),
+                          !failedDirectLaunches.contains(directLaunch) else {
+                        throw GlideError("Direct launch unavailable.")
+                    }
+                    let sessionID = generation
+                    let (opened, path) = try await launcher.openDirectApp(directLaunch) {
+                        streaming && !checking && generation == sessionID && model.session?.id == device.id
+                    }
+                    linkPath = path
+                    pickupMs = launcher.pickupMs
+                    serviceMs = launcher.serviceMs
+                    try Task.checkCancellation()
+                    guard sessionID == generation, streaming else { throw GlideError("Session changed.") }
+                    if path.blocksRepeat { failedDirectLaunches.insert(directLaunch) }
+                    cmdIssue = .deliveryFailed
+                    guard opened || path.needsVerification else { throw GlideError("Use visual navigation.") }
+                    if opened { inputs += 1; executedInCurrentBatch = true }
+                    else {
+                        unconfirmed = true
+                        failedInputs += 1
+                        receipt["status"] = "failed"
+                    }
+                    navigated = true
+                    leftSkydiveInBatch = true
+                    lastAction = Date()
+                    snapshotCutoff = lastAction.addingTimeInterval(0.38)
+                    shareAfter = lastAction.addingTimeInterval(0.20)
+                    frameTime = .distantPast
                 } else if let launch {
                     if launch == .routine {
                         let approved = await requestLocalConfirmation(
@@ -1007,16 +1247,17 @@ import UserNotifications
                     try await device.command(.buttonTap(.home))
                     try Task.checkCancellation()
                     inputs += 1
+                    executedInCurrentBatch = true
                     lastAction = Date()
                     navigated = true
                     if startedInsideSkydive { leftSkydiveInBatch = true }
-                    snapshotCutoff = lastAction.addingTimeInterval(startedInsideSkydive ? 0.35 : 0.25)
+                    snapshotCutoff = lastAction.addingTimeInterval(startedInsideSkydive ? 0.55 : 0.48)
                     shareAfter = lastAction.addingTimeInterval(0.20)
                     frameTime = .distantPast
                     cursor = GlideCursor(width: cursor.width, height: cursor.height)
                 } else if kind == "computer.press",
                           let rawKey = (body["key"] as? String)?.lowercased(),
-                          ["enter", "return", "backspace", "delete"].contains(rawKey) {
+                          ["enter", "return", "backspace", "delete", "clear_field"].contains(rawKey) {
                     cmdIssue = checking ? .safetyCheck : .inputUnavailable
                     guard !checking, leftApp, model.backgrounded, let device,
                           model.session?.id == device.id, model.inputReady,
@@ -1024,16 +1265,41 @@ import UserNotifications
                         throw GlideError("Keyboard input unavailable.")
                     }
                     cmdIssue = .deliveryFailed
-                    let devKey: DeviceKey = (rawKey == "enter" || rawKey == "return") ? .return : .delete
-                    try await device.command(.keyTap(devKey, modifiers: []))
+                    if rawKey == "clear_field" {
+                        try await device.command(.keyTap(.character("a"), modifiers: [.command]))
+                        try await Task.sleep(for: .milliseconds(35), clock: .continuous)
+                        try await device.command(.keyTap(.delete, modifiers: []))
+                    } else {
+                        let devKey: DeviceKey = (rawKey == "enter" || rawKey == "return") ? .return : .delete
+                        let repeatCount = (devKey == .delete) ? max(1, min(48, (body["count"] as? Int) ?? 1)) : 1
+                        for _ in 0..<repeatCount {
+                            try await device.command(.keyTap(devKey, modifiers: []))
+                        }
+                    }
                     try Task.checkCancellation()
                     inputs += 1
+                    executedInCurrentBatch = true
                     lastAction = Date()
                     snapshotCutoff = lastAction.addingTimeInterval(0.28)
-                } else if let action = try cursor.decode(body) {
-                    // Independent on-device deterministic safety gate before HID delivery!
-                    if case let .tap(nx, ny) = action, let cg = model.latestFrame?.image {
+                } else if var action = try cursor.decode(body) {
+                    // RSI Loop 6: Snap labeled taps onto exact nearby Vision OCR bounding-box center (~6 ms) before safety check & HID delivery!
+                    if case let .tap(rawNX, rawNY) = action, let cg = model.latestFrame?.image {
+                        var nx = rawNX
+                        var ny = rawNY
                         checking = true
+                        if let targetLabel = body["target_label"] as? String, !targetLabel.isEmpty {
+                            let snapped = await ClientSafetyGate.snapTapToOCRLabel(
+                                image: cg,
+                                normalizedX: nx,
+                                normalizedY: ny,
+                                targetLabel: targetLabel
+                            )
+                            if snapped.snapped {
+                                nx = snapped.x
+                                ny = snapped.y
+                                action = .tap(x: nx, y: ny)
+                            }
+                        }
                         let tapRisk = await ClientSafetyGate.inspectTap(
                             image: cg,
                             normalizedX: nx,
@@ -1072,7 +1338,7 @@ import UserNotifications
                     }
 
                     cmdIssue = checking ? .safetyCheck : .inputUnavailable
-                    guard !checking, let device, frameTime > lastAction else { throw GlideError("Input unavailable.") }
+                    guard !checking, let device, (executedInCurrentBatch || frameTime > lastAction) else { throw GlideError("Input unavailable.") }
                     if case let .tap(x, y) = action { tapped = true; tapPoint = CGPoint(x: x, y: y) }
                     let size = originalSize
                     cmdIssue = .deliveryFailed
@@ -1096,7 +1362,8 @@ import UserNotifications
                         contextIsValid: {
                             self.transition == current && self.streaming && self.leftApp &&
                                 model.backgrounded && model.inputReady &&
-                                model.session?.id == device.id && Date().timeIntervalSince(self.frameTime) < 2.5 &&
+                                model.session?.id == device.id &&
+                                (executedInCurrentBatch || Date().timeIntervalSince(self.frameTime) < 2.5) &&
                                 model.latestFrame.map(self.valid) == true
                         },
                         send: { event in
@@ -1106,6 +1373,7 @@ import UserNotifications
                     )
                     try Task.checkCancellation()
                     inputs += 1
+                    executedInCurrentBatch = true
                     lastAction = Date()
                     // Always require a fresh screenshot captured AFTER typing/tapping/swiping finishes!
                     let settlePad: TimeInterval = switch action {

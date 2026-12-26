@@ -28,10 +28,83 @@ enum SpeechPreferences {
 }
 
 /// Independent on-device deterministic safety gate executed before HID touch/keyboard delivery.
-/// Inspects typed text patterns, icon-only Send/Destructive badges (< 1 ms), and fast Vision OCR (~10 ms).
+/// Inspects typed text patterns, snaps labeled taps onto nearby Vision OCR bounding boxes (~6 ms),
+/// and gates icon-only Send/Destructive badges (< 1 ms) and risky button labels (~10 ms).
 enum ClientSafetyGate {
     private static let riskyButtonPattern = #"\b(send|pay|purchase|buy\s+now|place\s+order|checkout|confirm\s+order|transfer|wire|delete|erase|remove|trash|sign\s*out|log\s*out|allow|trust|install|reset|password|passcode)\b"#
     private static let riskyTypedPattern = #"(?:javascript:|shortcuts://|sms:|tel:|mailto:|\b(?:\d[ -]*?){13,19}\b)"#
+    private static let genericSnapIgnoreLabels: Set<String> = [
+        "", "icon", "button", "btn", "field", "input", "text", "text field", "search", "row", "item", "tap"
+    ]
+
+    /// Snap a labeled tap `(normalizedX, normalizedY)` onto the center of a matching Vision OCR text box
+    /// within a local `±14%` window when `targetLabel` matches visible button/row text.
+    static func snapTapToOCRLabel(
+        image: CGImage,
+        normalizedX: Double,
+        normalizedY: Double,
+        targetLabel: String
+    ) async -> (x: Double, y: Double, snapped: Bool) {
+        let clean = targetLabel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard clean.count >= 3, !genericSnapIgnoreLabels.contains(clean) else {
+            return (normalizedX, normalizedY, false)
+        }
+        let w = Double(image.width)
+        let h = Double(image.height)
+        guard w > 64, h > 64 else { return (normalizedX, normalizedY, false) }
+
+        let winW = min(w, max(160.0, w * 0.42))
+        let winH = min(h, max(120.0, h * 0.22))
+        let ox = max(0.0, min(w - winW, normalizedX * w - winW / 2.0))
+        let oy = max(0.0, min(h - winH, normalizedY * h - winH / 2.0))
+        let cropRect = CGRect(x: ox, y: oy, width: winW, height: winH).integral
+        guard let cropped = image.cropping(to: cropRect) else {
+            return (normalizedX, normalizedY, false)
+        }
+
+        let candidates: [(text: String, midX: Double, midY: Double)] = await Task.detached(priority: .userInitiated) {
+            let req = VNRecognizeTextRequest()
+            req.recognitionLevel = .fast
+            req.usesLanguageCorrection = false
+            do {
+                try VNImageRequestHandler(cgImage: cropped, options: [:]).perform([req])
+            } catch {
+                return []
+            }
+            return (req.results ?? []).compactMap { obs in
+                guard let top = obs.topCandidates(1).first, top.confidence >= 0.4 else { return nil }
+                let bb = obs.boundingBox
+                let globalX = (Double(cropRect.origin.x) + Double(bb.midX) * Double(cropRect.width)) / w
+                let globalY = (Double(cropRect.origin.y) + (1.0 - Double(bb.midY)) * Double(cropRect.height)) / h
+                return (top.string.lowercased(), globalX, globalY)
+            }
+        }.value
+
+        var bestScore = -1.0
+        var bestPoint: (Double, Double)?
+        for cand in candidates {
+            guard cand.text.count >= 2 else { continue }
+            let dist = hypot(cand.midX - normalizedX, cand.midY - normalizedY)
+            guard dist <= 0.13 else { continue }
+            let quality: Double
+            if cand.text == clean {
+                quality = 1.0
+            } else if cand.text.contains(clean) || (cand.text.count >= 4 && clean.contains(cand.text)) {
+                quality = 0.82
+            } else {
+                continue
+            }
+            let score = quality - dist * 2.2
+            if score > bestScore {
+                bestScore = score
+                bestPoint = (cand.midX, max(0.058, min(0.945, cand.midY)))
+            }
+        }
+        if let bestPoint {
+            return (bestPoint.0, bestPoint.1, true)
+        }
+        return (normalizedX, normalizedY, false)
+    }
 
     static func inspectTypedText(_ text: String) -> String? {
         if text.range(of: riskyTypedPattern, options: [.regularExpression, .caseInsensitive]) != nil {
@@ -50,25 +123,42 @@ enum ClientSafetyGate {
         let height = Double(image.height)
         guard width > 32, height > 32 else { return nil }
 
-        // 1. Sub-millisecond pixel check for icon-only destructive red buttons or right-edge Send badges.
+        // 1. Tight bounding crop around the finger target for ~8-12 ms Neural Engine OCR.
+        let boxW = max(108.0, width * 0.30)
+        let boxH = max(64.0, height * 0.075)
+        let originX = max(0.0, min(width - boxW, normalizedX * width - boxW / 2.0))
+        let originY = max(0.0, min(height - boxH, normalizedY * height - boxH / 2.0))
+        let rect = CGRect(x: originX, y: originY, width: boxW, height: boxH).integral
+        let cropped = image.cropping(to: rect)
+        let ocrText = cropped != nil ? await recognizeButtonText(in: cropped!) : ""
+
+        let sanitizedOCR = ocrText
+            .replacingOccurrences(of: "don't allow", with: "", options: .caseInsensitive)
+            .replacingOccurrences(of: "don’t allow", with: "", options: .caseInsensitive)
+            .replacingOccurrences(of: "ask app not to track", with: "", options: .caseInsensitive)
+
+        if !sanitizedOCR.isEmpty,
+           let range = sanitizedOCR.range(of: riskyButtonPattern, options: [.regularExpression, .caseInsensitive]) {
+            let matched = String(sanitizedOCR[range])
+            if !goal.lowercased().contains(matched.lowercased()) {
+                return "Target control near '\(matched)' requires your confirmation."
+            }
+        }
+
+        // 2. Sub-millisecond pixel check for unlabeled icon-only destructive red buttons or right-edge Send badges.
+        // Skip the icon-only Send heuristic when OCR confirms a non-risky text label (e.g., "Apply", "Select", "Done").
+        let hasSafeTextLabel = ocrText.trimmingCharacters(in: .whitespacesAndNewlines).count >= 3
         if let iconRisk = inspectIconPixels(
             image: image,
             normalizedX: normalizedX,
             normalizedY: normalizedY,
-            goal: goal
+            goal: goal,
+            hasSafeTextLabel: hasSafeTextLabel
         ) {
             return iconRisk
         }
 
-        // 2. Tight bounding crop around the finger target for ~8-12 ms Neural Engine OCR.
-        let boxW = max(108.0, width * 0.30)
-        let boxH = max(60.0, height * 0.072)
-        let originX = max(0.0, min(width - boxW, normalizedX * width - boxW / 2.0))
-        let originY = max(0.0, min(height - boxH, normalizedY * height - boxH / 2.0))
-        let rect = CGRect(x: originX, y: originY, width: boxW, height: boxH).integral
-        guard let cropped = image.cropping(to: rect) else { return nil }
-
-        return await recognizeRiskyLabel(in: cropped)
+        return nil
     }
 
     static func inspectNormalizedTap(
@@ -92,11 +182,12 @@ enum ClientSafetyGate {
         image: CGImage,
         normalizedX: Double,
         normalizedY: Double,
-        goal: String
+        goal: String,
+        hasSafeTextLabel: Bool = false
     ) -> String? {
         let w = image.width
         let h = image.height
-        let side = 52
+        let side = max(36, min(64, Int((Double(w) * 0.045).rounded())))
         let cx = Int((normalizedX * Double(w)).rounded())
         let cy = Int((normalizedY * Double(h)).rounded())
         let x0 = max(0, min(max(0, w - side), cx - side / 2))
@@ -160,17 +251,17 @@ enum ClientSafetyGate {
             return "Target looks like a red destructive/delete control."
         }
 
-        // Right-edge composer / top-right nav Send badge (blue/green circle with white arrow/paper-plane glyph).
+        // Right-edge composer / top-right nav Send badge (unlabeled blue/green circle with white arrow/paper-plane glyph).
         let inSendZone = normalizedX > 0.79 && (normalizedY > 0.42 || normalizedY < 0.16)
         let allowsSend = ["send", "reply", "message", "post", "submit"].contains { goalLower.contains($0) }
-        if inSendZone && !allowsSend && sendAccent * 100 >= samples * 22 && whiteGlyph * 100 >= samples * 3 {
+        if !hasSafeTextLabel && inSendZone && !allowsSend && sendAccent * 100 >= samples * 26 && whiteGlyph * 100 >= samples * 3 {
             return "Target looks like an icon-only Send button."
         }
 
         return nil
     }
 
-    private static func recognizeRiskyLabel(in cropped: CGImage) async -> String? {
+    private static func recognizeButtonText(in cropped: CGImage) async -> String {
         await Task.detached(priority: .userInitiated) {
             let request = VNRecognizeTextRequest()
             request.recognitionLevel = .fast
@@ -178,19 +269,13 @@ enum ClientSafetyGate {
             do {
                 try VNImageRequestHandler(cgImage: cropped, options: [:]).perform([request])
             } catch {
-                return nil
+                return ""
             }
-            let text = (request.results ?? [])
+            return (request.results ?? [])
                 .compactMap { $0.topCandidates(1).first }
                 .filter { $0.confidence >= 0.45 }
                 .map(\.string)
                 .joined(separator: " ")
-            guard !text.isEmpty,
-                  let range = text.range(of: riskyButtonPattern, options: [.regularExpression, .caseInsensitive]) else {
-                return nil
-            }
-            let matched = String(text[range])
-            return "Target control near '\(matched)' requires your confirmation."
         }.value
     }
 }

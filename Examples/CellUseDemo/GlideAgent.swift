@@ -190,11 +190,18 @@ struct LabelAgent: PhoneAgent {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = false
-        try VNImageRequestHandler(data: observation.screenshotPNG, options: [:]).perform([request])
+        var usedFastFallback = false
+        if (try? VNImageRequestHandler(data: observation.screenshotPNG, options: [:]).perform([request])) == nil
+            || (request.results ?? []).isEmpty {
+            usedFastFallback = true
+            request.recognitionLevel = .fast
+            try VNImageRequestHandler(data: observation.screenshotPNG, options: [:]).perform([request])
+        }
         try Task.checkCancellation()
+        let minConfidence: Float = usedFastFallback ? 0.45 : 0.75
         let matches = (request.results ?? []).filter { item in
             guard let candidate = item.topCandidates(1).first else { return false }
-            return candidate.confidence >= 0.75 && candidate.string.lowercased() == target
+            return candidate.confidence >= minConfidence && candidate.string.lowercased() == target
         }
         guard matches.count == 1, let box = matches.first?.boundingBox,
               (0.06...0.94).contains(box.midY) else {

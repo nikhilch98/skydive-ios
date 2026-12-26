@@ -12,7 +12,7 @@ import secrets
 import socket
 import sys
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any
@@ -29,8 +29,19 @@ from server.acp_bridge import (
     SanitizedStep,
     login_status,
     make_action_command,
+    make_action_commands,
     make_ink_command,
     resolve_model,
+)
+from server.memory_store import (
+    PersistentMemoryStore,
+    SessionEpisodicMemory,
+    WorkingScratchpad,
+)
+from server.screen_diff import (
+    build_step_feedback,
+    compute_screen_fingerprint,
+    diff_fingerprints,
 )
 from server.ws_proto import (
     HttpRequest,
@@ -40,7 +51,7 @@ from server.ws_proto import (
     send_json_response,
 )
 
-MAX_STEPS_PER_TURN = 14
+MAX_STEPS_PER_TURN = 32
 
 
 def load_or_create_token(explicit: str | None = None, state_dir: Path | None = None) -> str:
@@ -108,14 +119,41 @@ class LiveTurnState:
     awaiting_command_id: str | None = None
     pending_confirm: PendingConfirmation | None = None
     steps_executed: int = 0
+    last_fingerprint: bytes | None = None
+    scratchpad: WorkingScratchpad = field(default_factory=WorkingScratchpad)
+    steer_notice: str | None = None
+    subgoals: list[dict[str, str]] = field(default_factory=list)
+    completion_verified: bool = False
+    approved_sensitive_points: list[tuple[int, int]] = field(default_factory=list)
+    just_executed_confirmed: bool = False
+
+    def format_subgoals(self) -> str:
+        if not self.subgoals:
+            return ""
+        marks = {"done": "[x]", "in_progress": "[~]", "pending": "[ ]"}
+        return " | ".join(
+            f"{marks.get(sg.get('status', 'pending'), '[ ]')} {i + 1}. {sg.get('goal', '')}"
+            for i, sg in enumerate(self.subgoals)
+        )
+
+    def incomplete_subgoals(self) -> list[str]:
+        return [sg["goal"] for sg in self.subgoals if sg.get("status") != "done"]
 
 
 class LiveSessionHandler:
     """Drives one authenticated iPhone live session over WebSocket."""
 
-    def __init__(self, ws: WebSocketConnection, planner: AntigravityPlanner, default_model: str = DEFAULT_MODEL):
+    def __init__(
+        self,
+        ws: WebSocketConnection,
+        planner: AntigravityPlanner,
+        memory_store: PersistentMemoryStore,
+        default_model: str = DEFAULT_MODEL,
+    ):
         self.ws = ws
         self.planner = planner
+        self.memory_store = memory_store
+        self.episodic = SessionEpisodicMemory(maxlen=6)
         self.model = default_model
         self.allow_quick_launch = True
         self.allow_alarm_shortcut = False
@@ -163,10 +201,64 @@ class LiveSessionHandler:
             await self.ws.send_json({"type": "session.ready", "model": self.model, "judge_mode": self.judge_mode})
             return
 
-        if mtype in ("turn.cancel", "session.pause"):
+        if mtype in ("turn.cancel", "turn.interrupt", "session.pause"):
             self._cancel_plan()
+            prev = self.turn
             self.turn = None
-            await self.ws.send_json({"type": "computer.turn.completed", "cancelled": True})
+            if prev is not None and mtype == "turn.interrupt":
+                self.episodic.record_turn(prev.goal, "[interrupted by user]", prev.scratchpad.items)
+                print(f"[turn {prev.turn_id}] interrupted by user at step {prev.steps_executed}", flush=True)
+            await self.ws.send_json(
+                {
+                    "type": "computer.turn.completed",
+                    "turn_id": prev.turn_id if prev else "",
+                    "cancelled": True,
+                    "interrupted": mtype == "turn.interrupt",
+                }
+            )
+            return
+
+        if mtype == "turn.steer":
+            self._cancel_plan()
+            new_goal = str(msg.get("goal") or "").strip()
+            image = str(msg.get("image") or "")
+            width = int(msg.get("width") or 0)
+            height = int(msg.get("height") or 0)
+            outside = bool(msg.get("outside", True))
+            mime = str(msg.get("mime_type") or "image/jpeg")
+            if not new_goal or not image or width <= 0 or height <= 0:
+                await self.ws.send_json(
+                    {"type": "error", "error": {"code": "invalid_request_error", "message": "turn.steer requires goal, image, width, height"}}
+                )
+                return
+            if self.turn is not None:
+                prev_goal = self.turn.goal
+                self.episodic.record_turn(prev_goal, f"[steered mid-task to: {new_goal}]", self.turn.scratchpad.items)
+                turn = self.turn
+                turn.goal = new_goal
+                turn.awaiting_command_id = None
+                turn.pending_confirm = None
+                turn.steps_executed = 0
+                turn.subgoals = []
+                turn.completion_verified = False
+                turn.steer_notice = (
+                    f"USER_INTERRUPT_STEER: User interrupted previous request ('{prev_goal[:80]}') "
+                    "and redirected to the new USER GOAL! Pivot immediately from the current screen; "
+                    "retain any useful facts already in WORKING_SCRATCHPAD."
+                )
+                print(
+                    f"[turn {turn.turn_id}] steered mid-flight -> '{new_goal[:80]}' "
+                    f"(preserved {len(turn.scratchpad.items)} scratchpad items)",
+                    flush=True,
+                )
+            else:
+                turn_id = str(msg.get("turn_id") or uuid.uuid4().hex[:12])
+                turn = LiveTurnState(turn_id=turn_id, goal=new_goal)
+                self.turn = turn
+            await self.ws.send_json({"type": "computer.label.updated", "title": "Redirecting…"})
+            self._plan_task = asyncio.create_task(
+                self._plan_and_dispatch(turn, image=image, mime=mime, width=width, height=height, outside=outside)
+            )
             return
 
         if mtype == "turn.start":
@@ -207,7 +299,9 @@ class LiveSessionHandler:
                 return
             if turn.steps_executed >= MAX_STEPS_PER_TURN:
                 self.turn = None
-                await self.ws.send_json(make_ink_command("[help] Reached the 14-step safety limit for one request. Say what to do next."))
+                await self.ws.send_json(
+                    make_ink_command(f"[help] Reached the {MAX_STEPS_PER_TURN}-step safety limit for one request. Say what to do next.")
+                )
                 await self.ws.send_json({"type": "computer.turn.completed", "turn_id": turn.turn_id})
                 return
             await self.ws.send_json({"type": "computer.label.updated", "title": "Checking screen…"})
@@ -229,6 +323,9 @@ class LiveSessionHandler:
                 await self.ws.send_json(make_ink_command(f"[help] Cancelled: {pending.summary}."))
                 await self.ws.send_json({"type": "computer.turn.completed", "turn_id": turn.turn_id, "cancelled": True})
                 return
+            if pending.decision.target_px is not None and pending.decision.target_py is not None:
+                turn.approved_sensitive_points.append((pending.decision.target_px, pending.decision.target_py))
+            turn.just_executed_confirmed = True
             await self._dispatch_approved_action(turn, pending.decision)
             return
 
@@ -243,6 +340,31 @@ class LiveSessionHandler:
         outside: bool,
     ) -> None:
         try:
+            import base64 as _b64
+
+            step_feedback = "Initial frame."
+            try:
+                raw_img = _b64.b64decode(image, validate=False)
+                curr_fp = compute_screen_fingerprint(raw_img)
+            except Exception:
+                curr_fp = None
+            if turn.steer_notice:
+                step_feedback = turn.steer_notice
+                turn.steer_notice = None
+            elif turn.just_executed_confirmed:
+                turn.just_executed_confirmed = False
+                diff = diff_fingerprints(turn.last_fingerprint, curr_fp)
+                diff_txt = diff.summary() if diff is not None else "delivered"
+                step_feedback = (
+                    f"CONFIRMED_ACTION_DELIVERED ({diff_txt}): Your user-approved sensitive action WAS executed. "
+                    "Do NOT tap the same pay/send/submit button again (prevents duplicate submission) — proceed to the next step."
+                )
+            elif turn.history:
+                diff = diff_fingerprints(turn.last_fingerprint, curr_fp)
+                step_feedback = build_step_feedback(turn.history, diff, width=width, height=height)
+            if curr_fp is not None:
+                turn.last_fingerprint = curr_fp
+
             decision = await self.planner.plan_step(
                 goal=turn.goal,
                 image_b64=image,
@@ -251,6 +373,11 @@ class LiveSessionHandler:
                 height=height,
                 outside_skydive=outside,
                 history=turn.history,
+                step_feedback=step_feedback,
+                working_memory_context=turn.scratchpad.format_for_prompt(),
+                episodic_context=self.episodic.format_for_prompt(),
+                user_memory_context=self.memory_store.format_for_prompt(turn.goal),
+                subgoals_context=turn.format_subgoals(),
                 model=self.model,
                 allow_quick_launch=self.allow_quick_launch,
                 allow_alarm_shortcut=self.allow_alarm_shortcut,
@@ -268,6 +395,21 @@ class LiveSessionHandler:
         if self.turn is not turn:
             return
 
+        if decision.remember_working:
+            turn.scratchpad.update_from_model(decision.remember_working)
+        if decision.subgoals:
+            turn.subgoals = decision.subgoals
+        if decision.save_user_memory:
+            saved_entries = self.memory_store.try_record_from_model_turn(
+                decision.save_user_memory,
+                trusted_user_goal=turn.goal,
+            )
+            if saved_entries:
+                print(
+                    f"[turn {turn.turn_id}] saved user memory keys={[e.key for e in saved_entries]}",
+                    flush=True,
+                )
+
         step_desc = (
             decision.sanitized_step.summary(turn.steps_executed + 1)
             if decision.sanitized_step
@@ -280,12 +422,72 @@ class LiveSessionHandler:
         )
 
         if decision.note_text is not None:
+            # RSI Loop 7: Pre-completion self-verification guard!
+            # If the planner tries to emit done/reply while tracked subgoals remain incomplete, re-audit once automatically!
+            unfinished = turn.incomplete_subgoals()
+            if (
+                decision.action in ("done", "reply")
+                and unfinished
+                and not turn.completion_verified
+                and turn.steps_executed < MAX_STEPS_PER_TURN - 2
+            ):
+                turn.completion_verified = True
+                turn.steer_notice = (
+                    f"PRE_COMPLETION_AUDIT: You attempted to finish early, but these subgoals are still incomplete: "
+                    f"{unfinished}. Verify against the current screen and WORKING_SCRATCHPAD: if any subgoal still needs "
+                    "an action, execute that action now; only emit done/reply once ALL subgoals are genuinely completed."
+                )
+                print(
+                    f"[turn {turn.turn_id}] pre-completion audit triggered for unfinished subgoals={unfinished}",
+                    flush=True,
+                )
+                await self._plan_and_dispatch(
+                    turn,
+                    image=image,
+                    mime=mime,
+                    width=width,
+                    height=height,
+                    outside=outside,
+                )
+                return
+
+            self.episodic.record_turn(turn.goal, decision.note_text, turn.scratchpad.items)
             self.turn = None
             await self.ws.send_json(make_ink_command(decision.note_text))
             await self.ws.send_json({"type": "computer.turn.completed", "turn_id": turn.turn_id})
             return
 
         if decision.requires_confirmation:
+            # Anti-Double-Submit Guard (RSI Loop 8/9): prevent re-clicking an already-approved Pay/Send/Submit coordinate!
+            if (
+                decision.action == "click"
+                and decision.target_px is not None
+                and decision.target_py is not None
+                and any(
+                    ((decision.target_px - ax) / float(max(1, width))) ** 2
+                    + ((decision.target_py - ay) / float(max(1, height))) ** 2
+                    <= 0.045 ** 2
+                    for ax, ay in turn.approved_sensitive_points
+                )
+            ):
+                turn.steer_notice = (
+                    f"ANTI_DOUBLE_SUBMIT_GUARD: You already received user approval and clicked ({decision.target_px},{decision.target_py}). "
+                    "Never click a confirmed submit/pay/send control twice! Move immediately to the next clause of USER GOAL."
+                )
+                print(
+                    f"[turn {turn.turn_id}] blocked duplicate click on already-confirmed sensitive target ({decision.target_px},{decision.target_py})",
+                    flush=True,
+                )
+                await self._plan_and_dispatch(
+                    turn,
+                    image=image,
+                    mime=mime,
+                    width=width,
+                    height=height,
+                    outside=outside,
+                )
+                return
+
             confirm_id = f"cfm_{uuid.uuid4().hex[:12]}"
             summary = decision.confirm_summary or "Perform sensitive action"
             reason = decision.confirm_reason or "This action requires explicit confirmation on your iPhone."
@@ -309,14 +511,15 @@ class LiveSessionHandler:
         await self._dispatch_approved_action(turn, decision)
 
     async def _dispatch_approved_action(self, turn: LiveTurnState, decision: PlannedDecision) -> None:
-        if decision.command is None:
+        cmds = decision.commands or ([decision.command] if decision.command is not None else [])
+        if not cmds:
             return
         if decision.status:
             await self.ws.send_json({"type": "computer.label.updated", "title": decision.status})
         if decision.sanitized_step is not None:
             turn.history.append(decision.sanitized_step)
         turn.steps_executed += 1
-        cid, payload = make_action_command(decision.command)
+        cid, payload = make_action_commands(cmds)
         turn.awaiting_command_id = cid
         await self.ws.send_json(payload)
 
@@ -329,12 +532,14 @@ class SkydiveBridgeServer:
         *,
         token: str,
         planner: AntigravityPlanner,
+        memory_store: PersistentMemoryStore | None = None,
         host: str = "0.0.0.0",
         port: int = 8765,
         default_model: str = DEFAULT_MODEL,
     ):
         self.token = token
         self.planner = planner
+        self.memory_store = memory_store or PersistentMemoryStore()
         self.host = host
         self.port = port
         self.default_model = resolve_model(default_model)
@@ -349,6 +554,15 @@ class SkydiveBridgeServer:
     async def start(self) -> None:
         bind_host: str | None = None if self.host in ("", "0.0.0.0", "::") else self.host
         self._server = await asyncio.start_server(self._handle_client, bind_host, self.port)
+        # Pre-warm ACP planner & judge session pools at server boot when using real agy CLI!
+        if self.planner._transport_factory is None and self.planner.resolved_agy_bin():
+            asyncio.create_task(self._prewarm_quietly())
+
+    async def _prewarm_quietly(self) -> None:
+        try:
+            await self.planner.warm_pool(self.default_model)
+        except Exception:
+            pass
 
     async def stop(self) -> None:
         if self._server is not None:
@@ -406,6 +620,12 @@ class SkydiveBridgeServer:
                 await writer.wait_closed()
                 return
 
+            if path == "/v1/memory" and req.method in ("GET", "POST", "DELETE"):
+                await self._handle_memory_http(req, writer)
+                writer.close()
+                await writer.wait_closed()
+                return
+
             if req.method == "POST" and path == "/v1/agent/step":
                 await self._handle_agent_step(req, writer)
                 writer.close()
@@ -415,7 +635,7 @@ class SkydiveBridgeServer:
             if path == "/v1/live" and req.is_websocket_upgrade:
                 print(f"[live] WebSocket session connected from {peer_ip}", flush=True)
                 ws = await WebSocketConnection.accept(req, reader, writer)
-                handler = LiveSessionHandler(ws, self.planner, default_model=self.default_model)
+                handler = LiveSessionHandler(ws, self.planner, self.memory_store, default_model=self.default_model)
                 await handler.run()
                 print(f"[live] WebSocket session closed from {peer_ip}", flush=True)
                 return
@@ -435,6 +655,53 @@ class SkydiveBridgeServer:
             except OSError:
                 pass
             writer.close()
+
+    async def _handle_memory_http(self, req: HttpRequest, writer: asyncio.StreamWriter) -> None:
+        if req.method == "GET":
+            entries = [asdict(e) for e in self.memory_store.list_entries()]
+            await send_json_response(
+                writer,
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "entries": entries,
+                    "blocked_poison_attempts": self.memory_store.blocked_poison_attempts,
+                },
+            )
+            return
+
+        try:
+            body = json.loads(req.body.decode("utf-8")) if req.body else {}
+            if not isinstance(body, dict):
+                raise ValueError("JSON body must be an object")
+        except ValueError as exc:
+            await send_json_response(writer, HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+            return
+
+        if req.method == "POST":
+            key = str(body.get("key") or "")
+            value = str(body.get("value") or "")
+            category = str(body.get("category") or "preference")
+            entry = self.memory_store.upsert_trusted(key, value, category=category, source="user_ui")
+            if entry is None:
+                await send_json_response(
+                    writer,
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": "Invalid or disallowed memory key/value."},
+                )
+                return
+            await send_json_response(writer, HTTPStatus.OK, {"ok": True, "entry": asdict(entry)})
+            return
+
+        if req.method == "DELETE":
+            if body.get("clear_all"):
+                cleared = self.memory_store.clear_all()
+                await send_json_response(writer, HTTPStatus.OK, {"ok": True, "cleared": cleared})
+                return
+            key = str(body.get("key") or "")
+            deleted = self.memory_store.delete(key)
+            await send_json_response(writer, HTTPStatus.OK, {"ok": True, "deleted": deleted})
+            return
 
     async def _handle_agent_step(self, req: HttpRequest, writer: asyncio.StreamWriter) -> None:
         try:

@@ -127,11 +127,17 @@ private final class SynthDelegateProxy: NSObject, AVSpeechSynthesizerDelegate, @
     private(set) var liveTranscript = ""
     private(set) var speaking = false
     private var gateOpen = false
+    private var allowBargeInDuringTTS = false
     private var tapInstalled = false
     private var utteranceGeneration: UInt64 = 0
 
+    private static let ttsBargeInKeywords = [
+        "stop", "cancel", "wait", "hold on", "pause", "actually", "instead", "never mind", "nevermind", "abort"
+    ]
+
     var onUtterance: ((String) -> Void)?
     var onTranscriptUpdate: ((String) -> Void)?
+    var onBargeIn: (() -> Void)?
 
     init() {
         synthesizer.delegate = synthDelegate
@@ -210,10 +216,22 @@ private final class SynthDelegateProxy: NSObject, AVSpeechSynthesizerDelegate, @
         refreshRecognitionState()
     }
 
-    func setListeningGate(_ allowed: Bool) {
-        guard gateOpen != allowed else { return }
+    func setListeningGate(_ allowed: Bool, allowTTSBargeIn: Bool = false) {
+        let changed = (gateOpen != allowed) || (allowBargeInDuringTTS != allowTTSBargeIn)
+        guard changed else { return }
         gateOpen = allowed
+        allowBargeInDuringTTS = allowTTSBargeIn
         refreshRecognitionState()
+    }
+
+    func interruptSpeaking() {
+        if synthesizer.isSpeaking {
+            synthesizer.stopSpeaking(at: .immediate)
+        }
+        if speaking {
+            speaking = false
+            refreshRecognitionState()
+        }
     }
 
     func flushPendingUtterance() {
@@ -231,7 +249,9 @@ private final class SynthDelegateProxy: NSObject, AVSpeechSynthesizerDelegate, @
             !UserDefaults.standard.bool(forKey: "replies.speakAloud") {
             return
         }
-        stopRecognitionPass()
+        if !allowBargeInDuringTTS {
+            stopRecognitionPass()
+        }
         if synthesizer.isSpeaking {
             synthesizer.stopSpeaking(at: .immediate)
         }
@@ -263,7 +283,7 @@ private final class SynthDelegateProxy: NSObject, AVSpeechSynthesizerDelegate, @
     }
 
     private func refreshRecognitionState() {
-        if running && gateOpen && !speaking {
+        if running && gateOpen && (!speaking || allowBargeInDuringTTS) {
             if recognitionTask == nil {
                 beginRecognitionPass()
             }
@@ -294,15 +314,22 @@ private final class SynthDelegateProxy: NSObject, AVSpeechSynthesizerDelegate, @
                     if let transcript {
                         let cleaned = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
                         if !cleaned.isEmpty {
+                            if self.speaking {
+                                let lower = cleaned.lowercased()
+                                let matchedBargeIn = Self.ttsBargeInKeywords.contains { lower.hasPrefix($0) || lower.contains(" \($0)") }
+                                guard matchedBargeIn else { return }
+                                self.interruptSpeaking()
+                                self.onBargeIn?()
+                            }
                             self.updateTranscript(cleaned)
                             self.scheduleSilenceEndpoint(for: cleaned, passID: passID)
                         }
                     }
                     if isFinal || hasError {
                         let pending = self.liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if isFinal && !pending.isEmpty {
+                        if isFinal && !pending.isEmpty && !self.speaking {
                             self.commitUtterance(pending)
-                        } else if self.running && self.gateOpen && !self.speaking {
+                        } else if self.running && self.gateOpen && (!self.speaking || self.allowBargeInDuringTTS) {
                             self.stopRecognitionPass()
                             self.beginRecognitionPass()
                         }

@@ -1,4 +1,4 @@
-"""Zero-dependency 2 ms target-region JPEG cropper using macOS ImageIO/CoreGraphics (with Pillow fallback)."""
+"""Zero-dependency 2 ms target-region JPEG cropper & edge coordinate ruler annotator using macOS CoreGraphics."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ class _CGRect(ctypes.Structure):
 
 
 class _MacCoreGraphicsCropper:
-    """In-process macOS CoreGraphics + ImageIO cropper (~1.5-2.5 ms per crop, zero disk I/O)."""
+    """In-process macOS CoreGraphics + ImageIO cropper & ruler annotator (~1.5-2.5 ms, zero disk I/O)."""
 
     def __init__(self) -> None:
         self.cf = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
@@ -68,6 +68,14 @@ class _MacCoreGraphicsCropper:
             ctypes.c_double,
             ctypes.c_double,
         ]
+        self.cg.CGContextSetRGBFillColor.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_double,
+        ]
+        self.cg.CGContextFillRect.argtypes = [ctypes.c_void_p, _CGRect]
         self.cg.CGContextSetLineWidth.argtypes = [ctypes.c_void_p, ctypes.c_double]
         self.cg.CGContextStrokeEllipseInRect.argtypes = [ctypes.c_void_p, _CGRect]
         self.cg.CGImageCreateWithImageInRect.argtypes = [ctypes.c_void_p, _CGRect]
@@ -129,13 +137,7 @@ class _MacCoreGraphicsCropper:
         in_cf = self.cf.CFDataCreate(None, image_bytes, len(image_bytes))
         if not in_cf:
             return None
-        src = None
-        full = None
-        cropped = None
-        cctx = None
-        out_img = None
-        out_cf = None
-        dst = None
+        src = full = cropped = cctx = out_img = out_cf = dst = None
         try:
             src = self.imageio.CGImageSourceCreateWithData(in_cf, None)
             if not src:
@@ -163,13 +165,11 @@ class _MacCoreGraphicsCropper:
             if not cropped:
                 return None
 
-            # kCGImageAlphaPremultipliedLast = 1
             cctx = self.cg.CGBitmapContextCreate(None, cw, ch, 8, cw * 4, self._rgb_space, 1)
             if not cctx:
                 return None
             self.cg.CGContextDrawImage(cctx, _CGRect(_CGPoint(0.0, 0.0), _CGSize(float(cw), float(ch))), cropped)
 
-            # Draw bright red target ring centered at the exact tap pixel (CoreGraphics y=0 is bottom-left).
             local_x = tx - x0
             local_y_from_top = ty - y0
             cg_y = float(ch) - local_y_from_top
@@ -205,6 +205,72 @@ class _MacCoreGraphicsCropper:
                 self.cg.CGContextRelease(cctx)
             if cropped:
                 self.cg.CGImageRelease(cropped)
+            if full:
+                self.cg.CGImageRelease(full)
+            if src:
+                self.cf.CFRelease(src)
+            self.cf.CFRelease(in_cf)
+
+    def annotate_edge_ruler_ticks(self, image_bytes: bytes) -> bytes | None:
+        """Draw subtle 10% (100..900) calibration tick marks along screen edges in ~1.5 ms."""
+        in_cf = self.cf.CFDataCreate(None, image_bytes, len(image_bytes))
+        if not in_cf:
+            return None
+        src = full = cctx = out_img = out_cf = dst = None
+        try:
+            src = self.imageio.CGImageSourceCreateWithData(in_cf, None)
+            if not src:
+                return None
+            full = self.imageio.CGImageSourceCreateImageAtIndex(src, 0, None)
+            if not full:
+                return None
+            w = int(self.cg.CGImageGetWidth(full))
+            h = int(self.cg.CGImageGetHeight(full))
+            if w < 64 or h < 64:
+                return None
+            cctx = self.cg.CGBitmapContextCreate(None, w, h, 8, w * 4, self._rgb_space, 1)
+            if not cctx:
+                return None
+            self.cg.CGContextDrawImage(cctx, _CGRect(_CGPoint(0.0, 0.0), _CGSize(float(w), float(h))), full)
+
+            self.cg.CGContextSetRGBFillColor(cctx, 0.92, 0.12, 0.55, 0.85)
+            for step in range(1, 10):
+                frac = step / 10.0
+                major = step == 5
+                tick_len = 11.0 if major else 6.0
+                thickness = 3.0 if major else 2.0
+                cg_y = float(h) * (1.0 - frac)
+                self.cg.CGContextFillRect(cctx, _CGRect(_CGPoint(0.0, cg_y - thickness / 2.0), _CGSize(tick_len, thickness)))
+                self.cg.CGContextFillRect(
+                    cctx, _CGRect(_CGPoint(float(w) - tick_len, cg_y - thickness / 2.0), _CGSize(tick_len, thickness))
+                )
+                cg_x = float(w) * frac
+                self.cg.CGContextFillRect(
+                    cctx, _CGRect(_CGPoint(cg_x - thickness / 2.0, float(h) - tick_len), _CGSize(thickness, tick_len))
+                )
+
+            out_img = self.cg.CGBitmapContextCreateImage(cctx)
+            if not out_img:
+                return None
+            out_cf = self.cf.CFDataCreateMutable(None, 0)
+            if not out_cf:
+                return None
+            dst = self.imageio.CGImageDestinationCreateWithData(out_cf, self._jpeg_uti, 1, None)
+            if not dst:
+                return None
+            self.imageio.CGImageDestinationAddImage(dst, out_img, None)
+            if not self.imageio.CGImageDestinationFinalize(dst):
+                return None
+            return ctypes.string_at(self.cf.CFDataGetBytePtr(out_cf), self.cf.CFDataGetLength(out_cf))
+        finally:
+            if dst:
+                self.cf.CFRelease(dst)
+            if out_cf:
+                self.cf.CFRelease(out_cf)
+            if out_img:
+                self.cg.CGImageRelease(out_img)
+            if cctx:
+                self.cg.CGContextRelease(cctx)
             if full:
                 self.cg.CGImageRelease(full)
             if src:
@@ -250,7 +316,6 @@ def crop_target_jpeg_b64(
         if raw:
             return base64.b64encode(raw).decode("ascii"), "image/jpeg"
 
-    # Cross-platform fallback if Pillow is installed on Linux/Windows
     try:
         from PIL import Image, ImageDraw  # type: ignore
 
@@ -270,3 +335,13 @@ def crop_target_jpeg_b64(
             return base64.b64encode(buf.getvalue()).decode("ascii"), "image/jpeg"
     except Exception:
         return None
+
+
+def annotate_ruler_ticks_b64(image_bytes: bytes, fallback_b64: str) -> str:
+    """Return base64 JPEG with subtle 10% edge ruler ticks (~1.5 ms on macOS) for 0..1000 grid calibration."""
+    cropper = _get_mac_cropper()
+    if cropper is not None:
+        annotated = cropper.annotate_edge_ruler_ticks(image_bytes)
+        if annotated:
+            return base64.b64encode(annotated).decode("ascii")
+    return fallback_b64

@@ -11,15 +11,11 @@ import UIKit
 
     // The app service can bring an existing app forward without needing
     // that app to register a URL scheme. Only a fresh screen verifies it.
-    func openApp(_ app:QuickLaunch, valid: () -> Bool) async throws -> (Bool,GlideReport.LinkPath) {
+    func openTarget(_ target: UInt32, valid: () -> Bool) async throws -> (Bool,GlideReport.LinkPath) {
         pickupMs = nil
         serviceMs = nil
         try Task.checkCancellation()
         guard valid() else { throw GlideError("Launch cancelled.") }
-        guard let target = app.pairedTarget else {
-            guard UIApplication.shared.applicationState == .active else { return (false,.launchExpired) }
-            return (await UIApplication.shared.open(QuickLaunch.routineURL,options:[:]),.alarmShortcut)
-        }
         guard skydive_launch_available() else { return (false,.serviceUnavailable) }
         let id = skydive_launch_begin(target)
         guard id != 0 else { return (false,.launchExpired) }
@@ -48,5 +44,21 @@ import UIKit
             }
         }
         throw GlideError("Launch cancelled.")
+    }
+
+    func openApp(_ app:QuickLaunch, valid: () -> Bool) async throws -> (Bool,GlideReport.LinkPath) {
+        guard let target = app.pairedTarget else {
+            pickupMs = nil
+            serviceMs = nil
+            try Task.checkCancellation()
+            guard valid() else { throw GlideError("Launch cancelled.") }
+            guard UIApplication.shared.applicationState == .active else { return (false,.launchExpired) }
+            return (await UIApplication.shared.open(QuickLaunch.routineURL,options:[:]),.alarmShortcut)
+        }
+        return try await openTarget(target, valid: valid)
+    }
+
+    func openDirectApp(_ app: DirectAppLaunch, valid: () -> Bool) async throws -> (Bool, GlideReport.LinkPath) {
+        try await openTarget(app.pairedTarget, valid: valid)
     }
 }

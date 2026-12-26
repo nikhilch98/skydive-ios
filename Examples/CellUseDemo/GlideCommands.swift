@@ -227,6 +227,58 @@ struct NavigationFeedback {
     }
 }
 
+// Curated 24-app direct launch catalog (RSI Loop 3) mapped to fixed pairedTarget IDs 1..24.
+// Never accepts caller-supplied bundle IDs, arbitrary URLs, or process arguments.
+enum DirectAppLaunch: String, CaseIterable, Hashable {
+    case clock, spotify, maps, settings, safari, calendar, reminders, contacts
+    case messages, files, photos, mail, notes, shortcuts, camera
+    case swiggy, zomato, whatsapp, youtube, gmail, uber, chrome, slack, workbench
+
+    var pairedTarget: UInt32 {
+        switch self {
+        case .clock: 1
+        case .spotify: 2
+        case .maps: 3
+        case .settings: 4
+        case .safari: 5
+        case .calendar: 6
+        case .reminders: 7
+        case .contacts: 8
+        case .messages: 9
+        case .files: 10
+        case .photos: 11
+        case .mail: 12
+        case .notes: 13
+        case .shortcuts: 14
+        case .camera: 15
+        case .swiggy: 16
+        case .zomato: 17
+        case .whatsapp: 18
+        case .youtube: 19
+        case .gmail: 20
+        case .uber: 21
+        case .chrome: 22
+        case .slack: 23
+        case .workbench: 24
+        }
+    }
+
+    static func parse(_ command: [String: Any]) -> Self? {
+        guard command["modifiers"] == nil || (command["modifiers"] as? [Any])?.isEmpty == true else { return nil }
+        if command["type"] as? String == "computer.open_app",
+           let app = (command["app"] as? String)?.lowercased() {
+            return Self(rawValue: app)
+        }
+        guard QuickLaunch.reserved(command),
+              let text = (command["text"] as? String)?.lowercased(),
+              text.hasPrefix("[[skydive:"), text.hasSuffix("]]") else { return nil }
+        let start = text.index(text.startIndex, offsetBy: 10)
+        let end = text.index(text.endIndex, offsetBy: -2)
+        let slug = String(text[start..<end])
+        return Self(rawValue: slug)
+    }
+}
+
 // Local routing never forwards a supplied URL, shortcut name or arguments.
 // Only a complete reserved command can select one of three fixed app links.
 enum QuickLaunch: String, CaseIterable {

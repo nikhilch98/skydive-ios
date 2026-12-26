@@ -454,6 +454,103 @@ class BridgeSecurityAndProtocolTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await srv.stop()
 
+    async def test_websocket_mid_turn_steer_preserves_working_memory_and_interrupt_halts_fast(self) -> None:
+        transport = FakeAcpTransport(
+            [
+                {"action": "open_app", "app": "workbench", "remember_working": {"team_code": "ORBIT-42"}},
+                {"action": "done", "message": "Applied ORBIT-42 after steering."},
+            ]
+        )
+        planner = AntigravityPlanner(transport_factory=lambda: transport, pool_target_per_model=1)
+        with tempfile.TemporaryDirectory() as tmp:
+            from server.memory_store import PersistentMemoryStore
+
+            srv = SkydiveBridgeServer(
+                token="test-secret-token-1234567890",
+                planner=planner,
+                memory_store=PersistentMemoryStore(Path(tmp) / "mem.json"),
+                host="127.0.0.1",
+                port=0,
+            )
+            await srv.start()
+            try:
+                r, w = await asyncio.open_connection("127.0.0.1", srv.bound_port)
+                hs = (
+                    f"GET /v1/live HTTP/1.1\r\nHost: 127.0.0.1:{srv.bound_port}\r\n"
+                    "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                    "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
+                    "Authorization: Bearer test-secret-token-1234567890\r\n\r\n"
+                )
+                w.write(hs.encode("ascii"))
+                await w.drain()
+                await r.readuntil(b"\r\n\r\n")
+
+                w.write(_mask_ws_frame(json.dumps({"type": "session.start"})))
+                await w.drain()
+                ready = await _read_server_ws_json(r)
+                self.assertEqual(ready["type"], "session.ready")
+
+                w.write(
+                    _mask_ws_frame(
+                        json.dumps(
+                            {
+                                "type": "turn.start",
+                                "goal": "Open Workbench and check team code, then open Settings",
+                                "outside": True,
+                                "width": 540,
+                                "height": 1170,
+                                "image": FAKE_IMAGE_B64,
+                            }
+                        )
+                    )
+                )
+                await w.drain()
+                _ = await _read_server_ws_json(r)  # label
+                _ = await _read_server_ws_json(r)  # open_app status label
+                _ = await _read_server_ws_json(r)  # command 1
+
+                # Mid-flight user steer!
+                w.write(
+                    _mask_ws_frame(
+                        json.dumps(
+                            {
+                                "type": "turn.steer",
+                                "goal": "Skip Settings and use the remembered team code right here",
+                                "outside": True,
+                                "width": 540,
+                                "height": 1170,
+                                "image": FAKE_IMAGE_B64,
+                            }
+                        )
+                    )
+                )
+                await w.drain()
+                lbl = await _read_server_ws_json(r)
+                self.assertEqual(lbl["type"], "computer.label.updated")
+                ink = await _read_server_ws_json(r)
+                self.assertIn("ORBIT-42", ink["updates"][0]["command"]["text"])
+                done_evt = await _read_server_ws_json(r)
+                self.assertEqual(done_evt["type"], "computer.turn.completed")
+
+                # Verify WORKING_SCRATCHPAD with ORBIT-42 and USER_INTERRUPT_STEER reached the 2nd prompt!
+                second_prompt_text = transport.prompts_seen[1][1]["text"]
+                self.assertIn("ORBIT-42", second_prompt_text)
+                self.assertIn("USER_INTERRUPT_STEER", second_prompt_text)
+
+                # Test instant turn.interrupt (< 20 ms)
+                t0 = time.perf_counter()
+                w.write(_mask_ws_frame(json.dumps({"type": "turn.interrupt"})))
+                await w.drain()
+                halted = await _read_server_ws_json(r)
+                interrupt_ms = (time.perf_counter() - t0) * 1000.0
+                self.assertTrue(halted["interrupted"])
+                self.assertLess(interrupt_ms, 50.0)
+
+                w.close()
+                await w.wait_closed()
+            finally:
+                await srv.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

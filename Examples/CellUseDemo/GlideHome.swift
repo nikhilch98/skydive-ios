@@ -229,16 +229,30 @@ struct GlideHome: View {
                                 live.togglePushToTalk()
                             } label: {
                                 Label(
-                                    live.pushToTalkListening ? "Send voice" : "Speak",
+                                    live.pushToTalkListening
+                                        ? (live.turnBusy ? "Send steer" : "Send voice")
+                                        : (live.turnBusy || live.isSpeakingReply ? "Interrupt / Steer" : "Speak"),
                                     systemImage: live.pushToTalkListening ? "waveform.circle.fill" : "mic.fill"
                                 )
                                 .font(.subheadline.weight(.semibold))
-                                .padding(.horizontal, 18).frame(minHeight: 44)
-                                .background(live.pushToTalkListening ? Color.orange.opacity(0.9) : Color.blue.opacity(0.9), in: Capsule())
+                                .padding(.horizontal, 16).frame(minHeight: 44)
+                                .background(live.pushToTalkListening ? Color.orange.opacity(0.92) : Color.blue.opacity(0.9), in: Capsule())
                                 .foregroundStyle(.white)
                             }
                             .buttonStyle(.plain)
-                            .disabled(live.turnBusy)
+                        }
+
+                        if live.streaming && (live.turnBusy || live.isSpeakingReply) {
+                            Button {
+                                live.interruptActiveTurn()
+                            } label: {
+                                Label("Stop task", systemImage: "hand.raised.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .padding(.horizontal, 14).frame(minHeight: 44)
+                                    .background(Color.red.opacity(0.14), in: Capsule())
+                                    .foregroundStyle(.red)
+                            }
+                            .buttonStyle(.plain)
                         }
 
                         Button {
@@ -248,7 +262,7 @@ struct GlideHome: View {
                                 live.needsUnmute ? "Unmute and resume" : (live.paused ? "Resume" : "Pause"),
                                 systemImage: live.paused ? "play.fill" : "pause.fill"
                             )
-                            .font(.subheadline.weight(.semibold)).padding(.horizontal, 18).frame(minHeight: 44)
+                            .font(.subheadline.weight(.semibold)).padding(.horizontal, 16).frame(minHeight: 44)
                             .background(.white.opacity(0.85), in: Capsule())
                         }.buttonStyle(.plain)
                     }
@@ -256,11 +270,10 @@ struct GlideHome: View {
 
                     if live.streaming {
                         HStack(spacing: 8) {
-                            TextField("Or type a request…", text: $textPrompt)
+                            TextField(live.turnBusy ? "Steer current task or type 'stop'…" : "Or type a request…", text: $textPrompt)
                                 .textFieldStyle(.roundedBorder)
                                 .focused($typingGoal)
                                 .submitLabel(.send)
-                                .disabled(live.turnBusy)
                                 .onSubmit {
                                     let q = textPrompt
                                     textPrompt = ""
@@ -276,7 +289,6 @@ struct GlideHome: View {
                                 } label: {
                                     Image(systemName: "arrow.up.circle.fill").font(.title2)
                                 }
-                                .disabled(live.turnBusy)
                             }
                         }
                         .frame(maxWidth: 340)
@@ -553,6 +565,13 @@ private struct SkydiveSettings: View {
                     Button { destination = .usage } label: {
                         Label("Session history", systemImage: "chart.bar")
                     }
+                    if account.signedIn {
+                        NavigationLink {
+                            AgentMemoryView(account: account)
+                        } label: {
+                            Label("Agent memory", systemImage: "brain.head.profile")
+                        }
+                    }
                 }
 
                 Section {
@@ -750,5 +769,104 @@ private struct RunEventRow: View {
                 if action.timedOut == true { Text("Screen update timed out").foregroundStyle(.orange) }
             }
         }.font(.caption).foregroundStyle(.secondary)
+    }
+}
+
+private struct AgentMemoryView: View {
+    let account: GlideAccount
+    @State private var items: [AntigravityMemoryItem] = []
+    @State private var loading = false
+    @State private var newKey = ""
+    @State private var newValue = ""
+    @State private var errorMessage = ""
+
+    private func reload() async {
+        loading = true
+        defer { loading = false }
+        do {
+            items = try await account.fetchMemories()
+            errorMessage = ""
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    var body: some View {
+        List {
+            Section {
+                TextField("Memory key (e.g. favorite_restaurant)", text: $newKey)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField("Fact or preference", text: $newValue)
+                Button("Save Memory") {
+                    let k = newKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let v = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !k.isEmpty, !v.isEmpty else { return }
+                    Task {
+                        do {
+                            try await account.saveMemory(key: k, value: v)
+                            newKey = ""
+                            newValue = ""
+                            await reload()
+                        } catch {
+                            errorMessage = error.localizedDescription
+                        }
+                    }
+                }
+                .disabled(newKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            } header: {
+                Text("Add Long-Term Preference")
+            } footer: {
+                Text("Stored on your Mac in ~/.skydive-agy/memory.json (0600). Screen text cannot write here without explicit voice intent.")
+            }
+
+            if !errorMessage.isEmpty {
+                Section { Text(errorMessage).foregroundStyle(.red) }
+            }
+
+            Section("Saved Memories (\(items.count))") {
+                if loading && items.isEmpty {
+                    ProgressView()
+                } else if items.isEmpty {
+                    Text("No saved memories yet. Say “Remember that I prefer…” during a session or add one above.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(items) { item in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(item.key).font(.subheadline.monospaced().bold())
+                                Spacer()
+                                Text(item.source).font(.caption2).foregroundStyle(.secondary)
+                            }
+                            Text(item.value).font(.body)
+                        }
+                        .swipeActions {
+                            Button(role: .destructive) {
+                                Task {
+                                    try? await account.deleteMemory(key: item.key)
+                                    await reload()
+                                }
+                            } label: {
+                                Label("Delete", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !items.isEmpty {
+                Section {
+                    Button("Clear All Memories", role: .destructive) {
+                        Task {
+                            try? await account.deleteMemory(clearAll: true)
+                            await reload()
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Agent Memory")
+        .task { await reload() }
+        .refreshable { await reload() }
     }
 }

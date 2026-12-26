@@ -7,6 +7,16 @@ struct GlideError: LocalizedError {
     var errorDescription: String? { message }
 }
 
+struct AntigravityMemoryItem: Codable, Hashable, Identifiable, Sendable {
+    let key: String
+    let value: String
+    let category: String
+    let source: String
+    let updated_at: Double
+
+    var id: String { key }
+}
+
 struct AntigravityModelOption: Codable, Hashable, Identifiable, Sendable {
     let id: String
     let label: String
@@ -243,5 +253,51 @@ struct SessionVault {
             throw GlideError("Connect your Antigravity bridge server first.")
         }
         return current
+    }
+
+    func fetchMemories() async throws -> [AntigravityMemoryItem] {
+        let creds = try currentCredentials()
+        let baseURL = try Self.normalizeBaseURL(creds.serverURL)
+        var req = URLRequest(url: baseURL.appending(path: "v1/memory"), timeoutInterval: 10)
+        req.httpMethod = "GET"
+        req.setValue("Bearer " + creds.token, forHTTPHeaderField: "Authorization")
+        let (data, resp) = try await http.data(for: req)
+        guard (resp as? HTTPURLResponse)?.statusCode == 200 else {
+            throw GlideError("Couldn’t load saved memories from Antigravity server.")
+        }
+        struct MemoryListResponse: Decodable {
+            let ok: Bool
+            let entries: [AntigravityMemoryItem]
+        }
+        return (try? JSONDecoder().decode(MemoryListResponse.self, from: data).entries) ?? []
+    }
+
+    func saveMemory(key: String, value: String) async throws {
+        let creds = try currentCredentials()
+        let baseURL = try Self.normalizeBaseURL(creds.serverURL)
+        var req = URLRequest(url: baseURL.appending(path: "v1/memory"), timeoutInterval: 10)
+        req.httpMethod = "POST"
+        req.setValue("Bearer " + creds.token, forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["key": key, "value": value])
+        let (_, resp) = try await http.data(for: req)
+        guard (resp as? HTTPURLResponse)?.statusCode == 200 else {
+            throw GlideError("Couldn’t save memory item.")
+        }
+    }
+
+    func deleteMemory(key: String? = nil, clearAll: Bool = false) async throws {
+        let creds = try currentCredentials()
+        let baseURL = try Self.normalizeBaseURL(creds.serverURL)
+        var req = URLRequest(url: baseURL.appending(path: "v1/memory"), timeoutInterval: 10)
+        req.httpMethod = "DELETE"
+        req.setValue("Bearer " + creds.token, forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let body: [String: Any] = clearAll ? ["clear_all": true] : ["key": key ?? ""]
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (_, resp) = try await http.data(for: req)
+        guard (resp as? HTTPURLResponse)?.statusCode == 200 else {
+            throw GlideError("Couldn’t delete memory item.")
+        }
     }
 }
