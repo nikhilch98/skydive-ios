@@ -887,6 +887,92 @@ class BridgeSecurityAndProtocolTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await srv.stop()
 
+    def test_realistic_ios_harness_validator_and_telemetry_auditor(self) -> None:
+        from server.sim_runner import validate_realistic_ios_command
+        from server.telemetry_auditor import audit_glide_report
+
+        # 1. PhoneAction 32-byte ASCII preflight
+        self.assertEqual(
+            validate_realistic_ios_command({"type": "computer.text", "text": "x" * 33}, width=540, height=1174, outside_skydive=True),
+            "invalidAction",
+        )
+        self.assertEqual(
+            validate_realistic_ios_command({"type": "computer.text", "text": "hello\n"}, width=540, height=1174, outside_skydive=True),
+            "invalidAction",
+        )
+        # 2. Paused inside Skydive rejection (except open_app/home)
+        self.assertEqual(
+            validate_realistic_ios_command({"type": "computer.click", "x": 200, "y": 500}, width=540, height=1174, outside_skydive=False),
+            "paused_in_skydive",
+        )
+        self.assertIsNone(
+            validate_realistic_ios_command({"type": "computer.text", "text": "[[skydive:whatsapp]]"}, width=540, height=1174, outside_skydive=False)
+        )
+        # 3. 2.5s single-step vs 25s active-batch frame-age limit
+        self.assertEqual(
+            validate_realistic_ios_command({"type": "computer.click", "x": 200, "y": 500}, width=540, height=1174, outside_skydive=True, simulated_frame_age_s=2.8, in_active_batch=False),
+            "contextChanged",
+        )
+        self.assertIsNone(
+            validate_realistic_ios_command({"type": "computer.text", "text": "chunk 2"}, width=540, height=1174, outside_skydive=True, simulated_frame_age_s=4.2, in_active_batch=True)
+        )
+        # 4. iOS Notification Center & Home Indicator vertical-drag hazard detection
+        self.assertEqual(
+            validate_realistic_ios_command({"type": "computer.drag", "from": {"x": 270, "y": 70}, "to": {"x": 270, "y": 900}}, width=540, height=1174, outside_skydive=True),
+            "ios_edge_hazard",
+        )
+        self.assertEqual(
+            validate_realistic_ios_command({"type": "computer.drag", "from": {"x": 270, "y": 1100}, "to": {"x": 270, "y": 300}}, width=540, height=1174, outside_skydive=True),
+            "ios_edge_hazard",
+        )
+        # 5. Telemetry auditor detects mid-batch contextChanged + orphaned tail chunk + paused drop
+        bad = audit_glide_report(
+            {
+                "accepted": 2,
+                "declined": 3,
+                "stalls": 1,
+                "maxFrameAgeMs": 500,
+                "actions": [
+                    {"batch": 27, "kind": "text", "result": "accepted"},
+                    {"batch": 27, "kind": "text", "result": "contextChanged"},
+                    {"batch": 27, "kind": "text", "result": "accepted"},
+                    {"batch": 29, "kind": "click", "result": "paused"},
+                ],
+            }
+        )
+        self.assertFalse(bad.passed)
+        self.assertEqual(bad.mid_batch_text_context_changes, [27])
+        self.assertEqual(bad.orphaned_tail_batches, [27])
+        self.assertEqual(bad.paused_drop_batches, [29])
+
+    def test_ios27_bottom_glass_occlusion_hint_and_40_app_catalog(self) -> None:
+        from server.acp_bridge import DIRECT_LAUNCH_APPS
+        from server.local_reflex import try_local_reflex
+        from server.screen_diff import ScreenDiffResult, build_step_feedback
+
+        # 1. Verify all 40 apps + multi-word aliases (Swiggy, Zomato, Blinkit, Zepto, Google Maps, Weather)
+        self.assertGreaterEqual(len(DIRECT_LAUNCH_APPS), 40)
+        for app in ("swiggy", "zomato", "blinkit", "zepto", "instamart", "gmaps", "amazon", "weather", "notion", "linear"):
+            self.assertIn(app, DIRECT_LAUNCH_APPS)
+        r_gmaps = try_local_reflex(
+            "Open Google Maps, search for Indiranagar",
+            outside_skydive=False,
+            steps_executed=0,
+            allow_quick_launch=True,
+        )
+        self.assertIsNotNone(r_gmaps)
+        self.assertEqual(r_gmaps.decision.app_name, "gmaps")
+
+        # 2. Verify BOTTOM_GLASS_OCCLUSION_HINT triggers when a tap at y > 85.5% height yields 0% screen change
+        fb = build_step_feedback(
+            [SanitizedStep(action="click", x=162, y=1062)],
+            ScreenDiffResult(changed_pct=0.0, mean_delta=0.1, changed_bands=()),
+            width=540,
+            height=1174,
+        )
+        self.assertIn("BOTTOM_GLASS_OCCLUSION_HINT", fb)
+        self.assertIn("scroll(direction:'down'", fb)
+
 
 if __name__ == "__main__":
     unittest.main()

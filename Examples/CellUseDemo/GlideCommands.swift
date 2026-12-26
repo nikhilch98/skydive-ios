@@ -232,12 +232,14 @@ struct NavigationFeedback {
     }
 }
 
-// Curated 24-app direct launch catalog (RSI Loop 3) mapped to fixed pairedTarget IDs 1..24.
+// Curated 40-app direct launch catalog mapped to fixed pairedTarget IDs 1..40.
 // Never accepts caller-supplied bundle IDs, arbitrary URLs, or process arguments.
 enum DirectAppLaunch: String, CaseIterable, Hashable {
     case clock, spotify, maps, settings, safari, calendar, reminders, contacts
     case messages, files, photos, mail, notes, shortcuts, camera
     case swiggy, zomato, whatsapp, youtube, gmail, uber, chrome, slack, workbench
+    case blinkit, zepto, instamart, gmaps, amazon, flipkart, gcal, notion
+    case linear, weather, telegram, splitwise, github, instagram, rapido, ola
 
     var pairedTarget: UInt32 {
         switch self {
@@ -265,6 +267,22 @@ enum DirectAppLaunch: String, CaseIterable, Hashable {
         case .chrome: 22
         case .slack: 23
         case .workbench: 24
+        case .blinkit: 25
+        case .zepto: 26
+        case .instamart: 27
+        case .gmaps: 28
+        case .amazon: 29
+        case .flipkart: 30
+        case .gcal: 31
+        case .notion: 32
+        case .linear: 33
+        case .weather: 34
+        case .telegram: 35
+        case .splitwise: 36
+        case .github: 37
+        case .instagram: 38
+        case .rapido: 39
+        case .ola: 40
         }
     }
 
@@ -324,5 +342,78 @@ enum QuickLaunch: String, CaseIterable {
     func permitted(disabled: Bool, routineEnabled: Bool, outside: Bool, attempted: Set<Self>) -> Bool {
         guard !disabled, !attempted.contains(self) else { return false }
         return self != .routine || (routineEnabled && !outside)
+    }
+}
+
+/// Production frame-validity & multi-chunk micro-batch execution policy shared directly between
+/// `GlideLive.swift` and Swift verification suites (`Scripts/test-live.sh`) to eliminate sim-to-real drift.
+enum GlideFrameValidity {
+    static let singleStepMaxAge: TimeInterval = 2.5
+    static let activeBatchMaxAge: TimeInterval = 25.0
+
+    static func isValid(
+        portrait: Bool,
+        sameSize: Bool,
+        ageSeconds: TimeInterval,
+        inActiveBatch: Bool
+    ) -> Bool {
+        let limit = inActiveBatch ? activeBatchMaxAge : singleStepMaxAge
+        return portrait && sameSize && (0...limit).contains(ageSeconds)
+    }
+}
+
+struct GlideBatchSummary: Equatable, Sendable {
+    let executedCommandIDs: [String]
+    let failedCommandIDs: [String]
+    let lastAckCommandID: String?
+    let failureReason: String?
+}
+
+enum GlideBatchPolicy {
+    static func subStepDelayMilliseconds(kind: String?, previousKind: String?) -> Int {
+        if kind == "computer.text" && previousKind == "computer.text" { return 30 }
+        if kind == "computer.scroll" && previousKind == "computer.scroll" { return 140 }
+        if kind == "computer.text" { return 120 }
+        return 80
+    }
+
+    static func deliveryPace(navigated: Bool, isTyping: Bool) -> Double {
+        navigated ? 1.0 : (isTyping ? 0.36 : 0.65)
+    }
+
+    static func shouldSkipIntermediateSettle(kind: String?, nextKind: String?) -> Bool {
+        kind == "computer.scroll" && nextKind == "computer.scroll"
+    }
+
+    /// Runs an ordered micro-batch using exact production abort semantics: if any command throws,
+    /// remaining action commands are immediately marked failed (never typing orphaned tail chunks)
+    /// while preserving the batch's final action `command_id` for server acknowledgement.
+    @MainActor
+    static func runActionBatch(
+        commandIDs: [String],
+        execute: @MainActor (String, Bool) async throws -> Void
+    ) async -> GlideBatchSummary {
+        var executed: [String] = []
+        var failed: [String] = []
+        var failureReason: String?
+        for (idx, cid) in commandIDs.enumerated() {
+            do {
+                try await execute(cid, idx > 0)
+                executed.append(cid)
+            } catch {
+                failureReason = String(describing: error)
+                failed.append(cid)
+                if idx + 1 < commandIDs.count {
+                    failed.append(contentsOf: commandIDs[(idx + 1)...])
+                }
+                break
+            }
+        }
+        return GlideBatchSummary(
+            executedCommandIDs: executed,
+            failedCommandIDs: failed,
+            lastAckCommandID: commandIDs.last,
+            failureReason: failureReason
+        )
     }
 }

@@ -37,7 +37,7 @@ _PURE_OPEN_APP_RE = re.compile(
 )
 
 _COMPOUND_LEADING_OPEN_RE = re.compile(
-    r"^(?:please\s+)?(?:first\s+)?(?:open|launch|switch\s+to)\s+(?:the\s+)?([a-zA-Z0-9]+?)(?:\s+app)?\s*(?:,|\band\b|\bthen\b|\bto\b)\s+(.+)$",
+    r"^(?:please\s+)?(?:first\s+)?(?:open|launch|switch\s+to)\s+(?:the\s+)?([a-zA-Z0-9 ]+?)(?:\s+app)?\s*(?:,|\band\b|\bthen\b|\bto\b)\s+(.+)$",
     re.I,
 )
 

@@ -113,7 +113,7 @@ SECURITY RULES:
 
 COMPACT JSON ACTIONS (include only needed fields):
 - Direct open app (FASTEST — 1 step! Use whenever quick_launch_enabled is true for any supported app instead of Home+Spotlight!):
-  {"action":"open_app","app":"settings"|"safari"|"calendar"|"reminders"|"contacts"|"messages"|"files"|"photos"|"mail"|"notes"|"shortcuts"|"camera"|"clock"|"spotify"|"maps"|"swiggy"|"zomato"|"whatsapp"|"youtube"|"gmail"|"uber"|"chrome"|"slack"|"workbench"}
+  {"action":"open_app","app":"settings"|"safari"|"calendar"|"reminders"|"contacts"|"messages"|"files"|"photos"|"mail"|"notes"|"shortcuts"|"camera"|"clock"|"spotify"|"maps"|"gmaps"|"swiggy"|"zomato"|"blinkit"|"zepto"|"instamart"|"whatsapp"|"telegram"|"youtube"|"gmail"|"uber"|"ola"|"rapido"|"chrome"|"slack"|"amazon"|"flipkart"|"gcal"|"notion"|"linear"|"weather"|"splitwise"|"github"|"instagram"|"workbench"}
 - Atomic Tap + Type (FASTEST for text inputs — focuses field, optionally clears old text, types up to 320 ASCII chars, optionally presses Return OR taps a commit button like Apply/Save in ONE step!):
   {"action":"tap_and_type","x":<num>,"y":<num>,"text":"<ASCII <=320 chars>","clear_first":false,"submit":false,"tap_after":{"x":<num>,"y":<num>,"target_label":"<btn>"},"target_label":"<field>"}
 - Tap: {"action":"click","x":<num>,"y":<num>,"target_label":"<visible control name>","status":"<1-3 words>"}
@@ -145,6 +145,7 @@ RULES:
   - Follow-up drafts: if USER GOAL asks to draft a message in a group/chat right after reading/summarizing it in RECENT_SESSION_TURNS or WORKING_SCRATCHPAD, compose a concise, polite message from those facts immediately instead of asking what to write (unless zero context exists).
   - Reading older chat messages: use {"action":"scroll","direction":"up","amount":"large","repeats":2} (or 3 for multi-month scans) rather than raw drags, so you never pull down iOS Notification Center or trigger Home Bar switching.
   - Forms (Contacts/Reminders/Calendar) often save via top-right checkmark icon (x~910, y~85) instead of 'Done' text; Safari & Contacts search bars float near bottom (y~890..925); swipe down y=220->820 to dismiss iOS modal sheets; use {"action":"navigate_back"} to pop NavigationStacks; tap 'Don't Allow' on unsolicited Location prompts.
+  - BOTTOM GLASS OCCLUSION (iOS 27.4): In Settings, Files, Mail, and scrollable lists, translucent floating bottom Search/Tab bars occupy y=855..955. If a target list row (e.g., 'General') peeks visibly through the bottom blur at y>855, DO NOT tap it (the floating bar intercepts touches)—emit {"action":"scroll","direction":"down","amount":"normal"} ONCE first to lift the row into y=200..820, then tap it!
 - Pay attention to LAST_STEP_FEEDBACK: if it warns NO_CHANGE_WARNING or STUCK_LOOP_ALERT, do NOT tap the exact same coordinate again—dismiss any blocking modal/popup, adjust coordinates, or scroll.
 - If outside_skydive is false: use open_app (if supported and quick_launch_enabled) or {"action":"press","key":"home"} once to leave Skydive. Never tap Skydive controls.
 - TO OPEN AN UNLISTED APP (not in open_app list):
@@ -199,6 +200,8 @@ DIRECT_LAUNCH_APPS: frozenset[str] = frozenset({
     "clock", "spotify", "maps", "settings", "safari", "calendar", "reminders", "contacts",
     "messages", "files", "photos", "mail", "notes", "shortcuts", "camera",
     "swiggy", "zomato", "whatsapp", "youtube", "gmail", "uber", "chrome", "slack", "workbench",
+    "blinkit", "zepto", "instamart", "gmaps", "amazon", "flipkart", "gcal", "notion",
+    "linear", "weather", "telegram", "splitwise", "github", "instagram", "rapido", "ola",
 })
 DIRECT_APP_ALIASES: dict[str, str] = {
     "preferences": "settings",
@@ -208,10 +211,15 @@ DIRECT_APP_ALIASES: dict[str, str] = {
     "sms": "messages",
     "address book": "contacts",
     "apple maps": "maps",
+    "google maps": "gmaps",
+    "google map": "gmaps",
+    "google calendar": "gcal",
+    "swiggy instamart": "instamart",
     "apple notes": "notes",
     "apple mail": "mail",
     "google chrome": "chrome",
     "whats app": "whatsapp",
+    "insta": "instagram",
     "alarm": "clock",
     "alarms": "clock",
     "timer": "clock",
@@ -224,9 +232,11 @@ APP_GOAL_SYNONYMS: dict[str, tuple[str, ...]] = {
     "clock": ("clock", "alarm", "timer", "stopwatch", "wake"),
     "spotify": ("spotify", "music", "song", "playlist", "podcast", "play ", "album"),
     "maps": ("map", "directions", "navigate", "route", "where is", "traffic"),
+    "gmaps": ("google map", "gmaps", "maps", "directions", "navigate", "route", "traffic"),
     "settings": ("settings", "wi-fi", "wifi", "bluetooth", "battery", "general", "about", "ios version", "model name", "display"),
     "safari": ("safari", "browser", "website", "web", "search online", "url", "http"),
     "calendar": ("calendar", "schedule", "event", "meeting", "appointment", "today"),
+    "gcal": ("google calendar", "gcal", "calendar", "schedule", "meeting", "event"),
     "reminders": ("reminder", "todo", "to-do", "task list", "groceries"),
     "contacts": ("contact", "phone number", "address book", "email for", "call "),
     "messages": ("message", "imessage", "sms", "text "),
@@ -238,12 +248,26 @@ APP_GOAL_SYNONYMS: dict[str, tuple[str, ...]] = {
     "camera": ("camera", "take a photo", "selfie"),
     "swiggy": ("swiggy", "food", "order"),
     "zomato": ("zomato", "food", "restaurant"),
+    "blinkit": ("blinkit", "grocer", "milk", "quick commerce"),
+    "zepto": ("zepto", "grocer", "quick commerce"),
+    "instamart": ("instamart", "swiggy instamart", "grocer"),
     "whatsapp": ("whatsapp",),
+    "telegram": ("telegram",),
     "youtube": ("youtube", "video"),
     "gmail": ("gmail", "email"),
     "uber": ("uber", "ride", "cab"),
+    "ola": ("ola", "ride", "cab"),
+    "rapido": ("rapido", "auto", "bike", "ride"),
     "chrome": ("chrome", "browser"),
     "slack": ("slack",),
+    "amazon": ("amazon", "shopping", "order"),
+    "flipkart": ("flipkart", "shopping"),
+    "notion": ("notion", "workspace", "doc"),
+    "linear": ("linear", "issue", "ticket"),
+    "weather": ("weather", "forecast", "temperature", "rain"),
+    "splitwise": ("splitwise", "expense", "split"),
+    "github": ("github", "pull request", "repo", "commit"),
+    "instagram": ("instagram", "insta", "reel"),
     "workbench": ("workbench", "foodhub", "notevault", "inboxguard", "biryani", "coupon", "flight", "message #882"),
 }
 

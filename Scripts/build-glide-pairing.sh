@@ -93,9 +93,11 @@ async fn read_probe_frame(
     emitter.pairing_code(code.to_string())?;'''),
 ('let mut host = PairableHost::new(socket, host_info);','let mut host = PairableHost::new(socket, host_info).with_code(code);')])
 # The dependency in this build directory is the verified snapshot with the change above.
-p=Path('Scripts/build-protocol-xcframework.sh')
-s=p.read_text().replace('python3 "$REPOSITORY_ROOT/BuildSupport/bootstrap_idevice.py"','')
-p.write_text(s)
+for rel in ('Scripts/build-protocol-xcframework.sh', 'Scripts/verify-protocol-xcframework.sh'):
+    p = Path(rel)
+    if p.exists():
+        s = p.read_text().replace('python3 "$REPOSITORY_ROOT/BuildSupport/bootstrap_idevice.py"','').replace('rg -qx','grep -Fxq').replace('rg -q','grep -Eq')
+        p.write_text(s)
 PY
 python3 ../../Scripts/enable-quick-launch.py
 bash Scripts/build-protocol-xcframework.sh

@@ -168,10 +168,18 @@ def build_step_feedback(
                     "(you likely reached the end of the list or need to scroll the opposite direction)."
                 )
             elif last_action == "click":
-                alerts.append(
-                    f"NO_CHANGE_WARNING ({diff.summary()}): Your last tap produced NO visible change "
-                    "(check if a modal/offer overlay is blocking the screen, if a text box merely focused, or adjust tap coordinates)."
-                )
+                last_y = getattr(last, "y", None)
+                if last_y is not None and height > 0 and (last_y / float(height)) >= 0.855:
+                    alerts.append(
+                        f"BOTTOM_GLASS_OCCLUSION_HINT ({diff.summary()}): Your tap at y={last_y} (>85% height) produced NO change—"
+                        "on iOS 27, translucent floating bottom Search/Tab bars intercept taps on list rows peeking underneath. "
+                        "Emit scroll(direction:'down', amount:'normal') ONCE to lift the row above y=820 before tapping it!"
+                    )
+                else:
+                    alerts.append(
+                        f"NO_CHANGE_WARNING ({diff.summary()}): Your last tap produced NO visible change "
+                        "(check if a modal/offer overlay is blocking the screen, if a text box merely focused, or adjust tap coordinates)."
+                    )
             else:
                 alerts.append(f"NO_CHANGE_WARNING ({diff.summary()}): Last {last_action} did not visibly alter the screen.")
         else:
