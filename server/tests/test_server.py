@@ -765,6 +765,128 @@ class BridgeSecurityAndProtocolTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await srv.stop()
 
+    async def test_remote_test_goal_injection_and_session_listing(self) -> None:
+        async def _http_request(
+            port: int,
+            method: str,
+            path: str,
+            *,
+            token: str,
+            body: dict[str, Any] | None = None,
+        ) -> tuple[int, dict[str, Any]]:
+            raw = json.dumps(body).encode("utf-8") if body is not None else b""
+            r_h, w_h = await asyncio.open_connection("127.0.0.1", port)
+            req_bytes = (
+                f"{method} {path} HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{port}\r\n"
+                f"Authorization: Bearer {token}\r\n"
+                f"Content-Type: application/json\r\n"
+                f"Content-Length: {len(raw)}\r\n"
+                f"Connection: close\r\n\r\n"
+            ).encode("ascii") + raw
+            w_h.write(req_bytes)
+            await w_h.drain()
+            resp = await r_h.read()
+            w_h.close()
+            await w_h.wait_closed()
+            head, _, payload = resp.partition(b"\r\n\r\n")
+            status_code = int(head.split(b"\r\n", 1)[0].split(b" ")[1])
+            return status_code, json.loads(payload.decode("utf-8"))
+
+        transport = FakeAcpTransport(
+            [
+                {"action": "done", "message": "Verified remote goal on live iPhone."},
+            ]
+        )
+        planner = AntigravityPlanner(transport_factory=lambda: transport, pool_target_per_model=1)
+        token = "test-secret-token-1234567890"
+        with tempfile.TemporaryDirectory() as tmp:
+            from server.memory_store import PersistentMemoryStore
+
+            srv = SkydiveBridgeServer(
+                token=token,
+                planner=planner,
+                memory_store=PersistentMemoryStore(Path(tmp) / "mem.json"),
+                host="127.0.0.1",
+                port=0,
+            )
+            await srv.start()
+            try:
+                # 1. No live session connected -> 409 Conflict
+                st0, body0 = await _http_request(
+                    srv.bound_port,
+                    "POST",
+                    "/v1/test/goal",
+                    token=token,
+                    body={"goal": "Open Settings"},
+                )
+                self.assertEqual(st0, 409)
+                self.assertFalse(body0["ok"])
+
+                # 2. Connect simulated live iPhone WebSocket
+                r, w = await asyncio.open_connection("127.0.0.1", srv.bound_port)
+                hs = (
+                    f"GET /v1/live HTTP/1.1\r\nHost: 127.0.0.1:{srv.bound_port}\r\n"
+                    "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                    "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
+                    f"Authorization: Bearer {token}\r\n\r\n"
+                )
+                w.write(hs.encode("ascii"))
+                await w.drain()
+                await r.readuntil(b"\r\n\r\n")
+                w.write(_mask_ws_frame(json.dumps({"type": "session.start"})))
+                await w.drain()
+                ready = await _read_server_ws_json(r)
+                self.assertEqual(ready["type"], "session.ready")
+
+                # 3. GET /v1/test/sessions lists the live session
+                st1, body1 = await _http_request(srv.bound_port, "GET", "/v1/test/sessions", token=token)
+                self.assertEqual(st1, 200)
+                self.assertEqual(len(body1["sessions"]), 1)
+
+                # 4. POST /v1/test/goal with wait=True injects test.inject_goal and awaits completion
+                inject_task = asyncio.create_task(
+                    _http_request(
+                        srv.bound_port,
+                        "POST",
+                        "/v1/test/goal",
+                        token=token,
+                        body={"goal": "Check WhatsApp draft", "wait": True, "timeout_s": 10},
+                    )
+                )
+                injected_evt = await _read_server_ws_json(r)
+                self.assertEqual(injected_evt["type"], "test.inject_goal")
+                self.assertEqual(injected_evt["goal"], "Check WhatsApp draft")
+
+                # Simulated iPhone handles test.inject_goal -> sends turn.start
+                w.write(
+                    _mask_ws_frame(
+                        json.dumps(
+                            {
+                                "type": "turn.start",
+                                "goal": injected_evt["goal"],
+                                "outside": True,
+                                "width": 540,
+                                "height": 1174,
+                                "image": FAKE_IMAGE_B64,
+                            }
+                        )
+                    )
+                )
+                await w.drain()
+                _ = await _read_server_ws_json(r)  # Thinking
+                _ = await _read_server_ws_json(r)  # ink
+                _ = await _read_server_ws_json(r)  # computer.turn.completed
+
+                st2, body2 = await inject_task
+                self.assertEqual(st2, 200)
+                self.assertTrue(body2["ok"])
+                self.assertIn("Verified remote goal on live iPhone.", body2["reply"])
+                w.close()
+                await w.wait_closed()
+            finally:
+                await srv.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

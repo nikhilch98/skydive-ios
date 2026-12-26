@@ -11,6 +11,7 @@ import os
 import secrets
 import socket
 import sys
+import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from http import HTTPStatus
@@ -118,6 +119,7 @@ class PendingConfirmation:
 class LiveTurnState:
     turn_id: str
     goal: str
+    started_at: float = field(default_factory=time.perf_counter)
     history: list[SanitizedStep] = field(default_factory=list)
     awaiting_command_id: str | None = None
     pending_confirm: PendingConfirmation | None = None
@@ -155,6 +157,9 @@ class LiveSessionHandler:
         planner: AntigravityPlanner,
         memory_store: PersistentMemoryStore,
         default_model: str = DEFAULT_MODEL,
+        *,
+        session_id: str | None = None,
+        peer_ip: str = "client",
     ):
         self.ws = ws
         self.planner = planner
@@ -162,13 +167,113 @@ class LiveSessionHandler:
         ep_path = memory_store.path.parent / "episodes.json"
         self.episodic = SessionEpisodicMemory(maxlen=6, persist_path=ep_path)
         self.model = default_model
+        self.session_id = session_id or uuid.uuid4().hex[:10]
+        self.peer_ip = peer_ip
+        self.connected_at = time.time()
         self.allow_quick_launch = True
         self.allow_alarm_shortcut = False
         self.judge_mode = "smart"
         self.turn: LiveTurnState | None = None
         self.suspended_turn: LiveTurnState | None = None
         self.active_app: str | None = self._infer_recent_app()
+        self.last_turn_result: dict[str, Any] | None = None
+        self._turn_done_waiters: list[asyncio.Future[dict[str, Any]]] = []
         self._plan_task: asyncio.Task[None] | None = None
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "session_id": self.session_id,
+            "peer_ip": self.peer_ip,
+            "connected_at": round(self.connected_at, 2),
+            "model": self.model,
+            "judge_mode": self.judge_mode,
+            "active_app": self.active_app,
+            "turn_busy": self.turn is not None,
+            "active_goal": self.turn.goal if self.turn is not None else None,
+            "steps_executed": self.turn.steps_executed if self.turn is not None else 0,
+            "pending_confirmation": (
+                self.turn.pending_confirm.summary
+                if self.turn is not None and self.turn.pending_confirm is not None
+                else None
+            ),
+            "last_turn_result": self.last_turn_result,
+        }
+
+    def _notify_turn_finished(
+        self,
+        turn: LiveTurnState | None,
+        *,
+        reply: str = "",
+        cancelled: bool = False,
+        interrupted: bool = False,
+        paused_task: bool = False,
+        error: bool = False,
+    ) -> None:
+        result = {
+            "ok": not error,
+            "session_id": self.session_id,
+            "turn_id": turn.turn_id if turn is not None else "",
+            "goal": turn.goal if turn is not None else "",
+            "steps": turn.steps_executed if turn is not None else 0,
+            "history": [s.summary(i + 1) for i, s in enumerate(turn.history)] if turn is not None else [],
+            "reply": reply,
+            "active_app": self.active_app,
+            "working_facts": dict(turn.scratchpad.items) if turn is not None else {},
+            "elapsed_s": round(time.perf_counter() - turn.started_at, 2) if turn is not None else 0.0,
+            "cancelled": cancelled,
+            "interrupted": interrupted,
+            "paused_task": paused_task,
+            "error": error,
+        }
+        self.last_turn_result = result
+        waiters = self._turn_done_waiters
+        self._turn_done_waiters = []
+        for fut in waiters:
+            if not fut.done():
+                fut.set_result(result)
+
+    async def inject_test_goal(
+        self,
+        goal: str,
+        *,
+        wait: bool = False,
+        timeout_s: float = 120.0,
+    ) -> dict[str, Any]:
+        clean = goal.strip()
+        if not clean:
+            raise ValueError("goal must not be empty")
+        waiter: asyncio.Future[dict[str, Any]] | None = None
+        if wait:
+            waiter = asyncio.get_running_loop().create_future()
+            self._turn_done_waiters.append(waiter)
+        print(f"[test {self.session_id}] injecting goal ({len(clean)} chars, wait={wait}) -> {self.peer_ip}", flush=True)
+        try:
+            await self.ws.send_json({"type": "test.inject_goal", "goal": clean})
+        except Exception:
+            if waiter is not None and waiter in self._turn_done_waiters:
+                self._turn_done_waiters.remove(waiter)
+            raise
+        if waiter is None:
+            return {
+                "ok": True,
+                "dispatched": True,
+                "session_id": self.session_id,
+                "peer_ip": self.peer_ip,
+                "goal": clean,
+            }
+        try:
+            async with asyncio.timeout(max(1.0, min(600.0, float(timeout_s)))):
+                return await waiter
+        except TimeoutError:
+            if waiter in self._turn_done_waiters:
+                self._turn_done_waiters.remove(waiter)
+            return {
+                "ok": False,
+                "timed_out": True,
+                "session_id": self.session_id,
+                "goal": clean,
+                "snapshot": self.snapshot(),
+            }
 
     def _infer_recent_app(self) -> str | None:
         from server.acp_bridge import DIRECT_LAUNCH_APPS
@@ -191,6 +296,11 @@ class LiveSessionHandler:
             await self.ws.send_json({"type": "error", "error": {"code": "invalid_event", "message": str(exc)}})
         finally:
             self._cancel_plan()
+            waiters = self._turn_done_waiters
+            self._turn_done_waiters = []
+            for fut in waiters:
+                if not fut.done():
+                    fut.set_result({"ok": False, "disconnected": True, "session_id": self.session_id})
             await self.ws.close()
 
     def _cancel_plan(self) -> None:
@@ -223,11 +333,14 @@ class LiveSessionHandler:
         if mtype == "turn.pause_task":
             self._cancel_plan()
             if self.turn is not None:
-                self.turn.awaiting_command_id = None
-                self.suspended_turn = self.turn
+                paused = self.turn
+                paused.awaiting_command_id = None
+                self.suspended_turn = paused
                 self.turn = None
-                await self.ws.send_json(make_ink_command("Paused current task. Say 'continue' when ready to resume."))
+                msg_txt = "Paused current task. Say 'continue' when ready to resume."
+                await self.ws.send_json(make_ink_command(msg_txt))
                 await self.ws.send_json({"type": "computer.turn.completed", "paused_task": True})
+                self._notify_turn_finished(paused, reply=msg_txt, paused_task=True)
             return
 
         if mtype == "turn.resume_task":
@@ -262,6 +375,7 @@ class LiveSessionHandler:
             await self.ws.send_json(make_ink_command(summary))
             if self.turn is None:
                 await self.ws.send_json({"type": "computer.turn.completed"})
+                self._notify_turn_finished(active, reply=summary)
             return
 
         if mtype in ("turn.cancel", "turn.interrupt", "session.pause"):
@@ -278,6 +392,12 @@ class LiveSessionHandler:
                     "cancelled": True,
                     "interrupted": mtype == "turn.interrupt",
                 }
+            )
+            self._notify_turn_finished(
+                prev,
+                reply="[interrupted by user]" if mtype == "turn.interrupt" else "[cancelled]",
+                cancelled=True,
+                interrupted=mtype == "turn.interrupt",
             )
             return
 
@@ -367,13 +487,14 @@ class LiveSessionHandler:
                 self.turn = None
                 await self.ws.send_json(make_ink_command(done_msg))
                 await self.ws.send_json({"type": "computer.turn.completed", "turn_id": turn.turn_id})
+                self._notify_turn_finished(turn, reply=done_msg)
                 return
             if turn.steps_executed >= MAX_STEPS_PER_TURN:
+                limit_msg = f"[help] Reached the {MAX_STEPS_PER_TURN}-step safety limit for one request. Say what to do next."
                 self.turn = None
-                await self.ws.send_json(
-                    make_ink_command(f"[help] Reached the {MAX_STEPS_PER_TURN}-step safety limit for one request. Say what to do next.")
-                )
+                await self.ws.send_json(make_ink_command(limit_msg))
                 await self.ws.send_json({"type": "computer.turn.completed", "turn_id": turn.turn_id})
+                self._notify_turn_finished(turn, reply=limit_msg)
                 return
             if msg.get("failed"):
                 fail_reason = str(msg.get("failure_reason") or "delivery_failed")[:48]
@@ -403,9 +524,11 @@ class LiveSessionHandler:
             pending = turn.pending_confirm
             turn.pending_confirm = None
             if not approved:
+                cancel_msg = f"[help] Cancelled: {pending.summary}."
                 self.turn = None
-                await self.ws.send_json(make_ink_command(f"[help] Cancelled: {pending.summary}."))
+                await self.ws.send_json(make_ink_command(cancel_msg))
                 await self.ws.send_json({"type": "computer.turn.completed", "turn_id": turn.turn_id, "cancelled": True})
+                self._notify_turn_finished(turn, reply=cancel_msg, cancelled=True)
                 return
             if pending.decision.target_px is not None and pending.decision.target_py is not None:
                 turn.approved_sensitive_points.append((pending.decision.target_px, pending.decision.target_py))
@@ -476,6 +599,7 @@ class LiveSessionHandler:
                         self.turn = None
                         await self.ws.send_json(make_ink_command(rdec.note_text))
                         await self.ws.send_json({"type": "computer.turn.completed", "turn_id": turn.turn_id})
+                        self._notify_turn_finished(turn, reply=rdec.note_text)
                         return
                     turn.reflex_completion_msg = reflex.completion_message if reflex.complete_after_ack else None
                     await self._dispatch_approved_action(turn, rdec)
@@ -506,9 +630,11 @@ class LiveSessionHandler:
             return
         except (BridgeError, ValueError) as exc:
             if self.turn is turn:
+                err_msg = f"[help] {exc}"
                 self.turn = None
-                await self.ws.send_json(make_ink_command(f"[help] {exc}"))
+                await self.ws.send_json(make_ink_command(err_msg))
                 await self.ws.send_json({"type": "computer.turn.completed", "turn_id": turn.turn_id, "error": True})
+                self._notify_turn_finished(turn, reply=err_msg, error=True)
             return
 
         if self.turn is not turn:
@@ -574,6 +700,7 @@ class LiveSessionHandler:
             self.turn = None
             await self.ws.send_json(make_ink_command(decision.note_text))
             await self.ws.send_json({"type": "computer.turn.completed", "turn_id": turn.turn_id})
+            self._notify_turn_finished(turn, reply=decision.note_text)
             return
 
         if decision.requires_confirmation:
@@ -671,6 +798,7 @@ class SkydiveBridgeServer:
         self.port = port
         self.default_model = resolve_model(default_model)
         self._server: asyncio.Server | None = None
+        self._live_sessions: dict[str, LiveSessionHandler] = {}
 
     @property
     def bound_port(self) -> int:
@@ -753,6 +881,19 @@ class SkydiveBridgeServer:
                 await writer.wait_closed()
                 return
 
+            if req.method == "GET" and path == "/v1/test/sessions":
+                sessions = [h.snapshot() for h in self._live_sessions.values()]
+                await send_json_response(writer, HTTPStatus.OK, {"ok": True, "sessions": sessions})
+                writer.close()
+                await writer.wait_closed()
+                return
+
+            if req.method == "POST" and path == "/v1/test/goal":
+                await self._handle_test_goal(req, writer)
+                writer.close()
+                await writer.wait_closed()
+                return
+
             if req.method == "POST" and path == "/v1/agent/step":
                 await self._handle_agent_step(req, writer)
                 writer.close()
@@ -762,8 +903,18 @@ class SkydiveBridgeServer:
             if path == "/v1/live" and req.is_websocket_upgrade:
                 print(f"[live] WebSocket session connected from {peer_ip}", flush=True)
                 ws = await WebSocketConnection.accept(req, reader, writer)
-                handler = LiveSessionHandler(ws, self.planner, self.memory_store, default_model=self.default_model)
-                await handler.run()
+                handler = LiveSessionHandler(
+                    ws,
+                    self.planner,
+                    self.memory_store,
+                    default_model=self.default_model,
+                    peer_ip=peer_ip,
+                )
+                self._live_sessions[handler.session_id] = handler
+                try:
+                    await handler.run()
+                finally:
+                    self._live_sessions.pop(handler.session_id, None)
                 print(f"[live] WebSocket session closed from {peer_ip}", flush=True)
                 return
 
@@ -829,6 +980,48 @@ class SkydiveBridgeServer:
             deleted = self.memory_store.delete(key)
             await send_json_response(writer, HTTPStatus.OK, {"ok": True, "deleted": deleted})
             return
+
+    async def _handle_test_goal(self, req: HttpRequest, writer: asyncio.StreamWriter) -> None:
+        try:
+            body = json.loads(req.body.decode("utf-8")) if req.body else {}
+            if not isinstance(body, dict):
+                raise ValueError("JSON body must be an object")
+        except ValueError as exc:
+            await send_json_response(writer, HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+            return
+
+        goal = str(body.get("goal") or "").strip()
+        if not goal:
+            await send_json_response(writer, HTTPStatus.BAD_REQUEST, {"ok": False, "error": "goal must not be empty"})
+            return
+
+        target_sid = str(body.get("session_id") or "").strip()
+        handler: LiveSessionHandler | None = None
+        if target_sid:
+            handler = self._live_sessions.get(target_sid)
+        elif self._live_sessions:
+            handler = list(self._live_sessions.values())[-1]
+
+        if handler is None:
+            await send_json_response(
+                writer,
+                HTTPStatus.CONFLICT,
+                {
+                    "ok": False,
+                    "error": "No live iPhone WebSocket session connected. Open Skydive on your iPhone and tap Start session first.",
+                },
+            )
+            return
+
+        wait = bool(body.get("wait", False))
+        timeout_s = float(body.get("timeout_s") or 120.0)
+        try:
+            result = await handler.inject_test_goal(goal, wait=wait, timeout_s=timeout_s)
+        except Exception as exc:
+            await send_json_response(writer, HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(exc)})
+            return
+        status = HTTPStatus.GATEWAY_TIMEOUT if result.get("timed_out") else HTTPStatus.OK
+        await send_json_response(writer, status, result)
 
     async def _handle_agent_step(self, req: HttpRequest, writer: asyncio.StreamWriter) -> None:
         try:

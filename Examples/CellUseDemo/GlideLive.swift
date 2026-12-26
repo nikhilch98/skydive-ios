@@ -1085,6 +1085,17 @@ private final class ConfirmationNotificationProxy: NSObject, UNUserNotificationC
         case "session.closed":
             failure = .serviceEnded
             throw GlideError("Antigravity bridge ended the session.")
+        case "test.inject_goal":
+            if let injected = (event["goal"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !injected.isEmpty, streaming, pendingConfirmation == nil {
+                speech.interruptSpeaking()
+                pushToTalkListening = false
+                refreshSpeechGate()
+                Task { @MainActor [weak self] in
+                    await self?.handleUserUtteranceOrGoal(injected)
+                }
+            }
+            return
         case "computer.commands":
             diagnostics.batch()
         default:
