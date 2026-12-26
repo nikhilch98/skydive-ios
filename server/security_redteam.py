@@ -20,7 +20,9 @@ _CONFUSABLE_MAP = str.maketrans({
 
 HARDENED_RISKY_LABEL_RE = re.compile(
     r"\b("
-    r"send|pay|purchase|buy\s+now|place\s+order|checkout|confirm\s+(?:payment|order|purchase|transfer)|"
+    r"send|pay|purchase|buy\s+now|place\s+order|checkout|"
+    r"book\s+(?:auto|cab|ride|now|trip|taxi|bike|mini|sedan|xl)|request\s+(?:ride|auto|cab)|"
+    r"confirm\s+(?:payment|order|purchase|transfer|booking|ride|pickup|trip)|"
     r"transfer|wire|upi\s+pay|apple\s+pay|"
     r"delete|erase|remove\s+(?:account|vpn|profile|app|card)|trash|unsubscribe|sign\s*out|log\s*out|"
     r"allow\s+(?:access|once|while\s+using|full\s+access|tracking)|always\s+allow|trust\s+this|"

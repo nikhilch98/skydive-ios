@@ -232,7 +232,7 @@ struct NavigationFeedback {
     }
 }
 
-// Curated 40-app direct launch catalog mapped to fixed pairedTarget IDs 1..40.
+// Curated 44-app direct launch catalog mapped to fixed pairedTarget IDs 1..44.
 // Never accepts caller-supplied bundle IDs, arbitrary URLs, or process arguments.
 enum DirectAppLaunch: String, CaseIterable, Hashable {
     case clock, spotify, maps, settings, safari, calendar, reminders, contacts
@@ -240,6 +240,7 @@ enum DirectAppLaunch: String, CaseIterable, Hashable {
     case swiggy, zomato, whatsapp, youtube, gmail, uber, chrome, slack, workbench
     case blinkit, zepto, instamart, gmaps, amazon, flipkart, gcal, notion
     case linear, weather, telegram, splitwise, github, instagram, rapido, ola
+    case nammayatri, bookmyshow, porter, paytm
 
     var pairedTarget: UInt32 {
         switch self {
@@ -283,6 +284,10 @@ enum DirectAppLaunch: String, CaseIterable, Hashable {
         case .instagram: 38
         case .rapido: 39
         case .ola: 40
+        case .nammayatri: 41
+        case .bookmyshow: 42
+        case .porter: 43
+        case .paytm: 44
         }
     }
 

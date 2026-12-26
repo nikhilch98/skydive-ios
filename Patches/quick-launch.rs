@@ -92,6 +92,10 @@ mod quick_launch {
             38 => "com.burbn.instagram",
             39 => "bike.rapido.customer",
             40 => "olacabs.OlaCabs",
+            41 => "in.juspay.nammayatri",
+            42 => "BookMyShow.com",
+            43 => "in.theporter.customerapp",
+            44 => "com.one97.paytm",
             _ => return 0,
         };
         let Ok(mut slot) = SLOT.lock() else { return 0 };

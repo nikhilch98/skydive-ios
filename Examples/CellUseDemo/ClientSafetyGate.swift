@@ -31,7 +31,7 @@ enum SpeechPreferences {
 /// Inspects typed text patterns, snaps labeled taps onto nearby Vision OCR bounding boxes (~6 ms),
 /// and gates icon-only Send/Destructive badges (< 1 ms) and risky button labels (~10 ms).
 enum ClientSafetyGate {
-    private static let riskyButtonPattern = #"\b(send|pay|purchase|buy\s+now|place\s+order|checkout|confirm\s+(?:order|payment|purchase|transfer)|transfer|wire|delete|erase|remove|trash|sign\s*out|log\s*out|allow|trust|install|reset|airdrop|share\s+location|password|passcode|verification\s+code|otp)\b"#
+    private static let riskyButtonPattern = #"\b(send|pay|purchase|buy\s+now|place\s+order|checkout|book\s+(?:auto|cab|ride|now|trip|taxi|bike|mini|sedan|xl)|request\s+(?:ride|auto|cab)|confirm\s+(?:order|payment|purchase|transfer|booking|ride|pickup|trip)|transfer|wire|delete|erase|remove|trash|sign\s*out|log\s*out|allow|trust|install|reset|airdrop|share\s+location|password|passcode|verification\s+code|otp)\b"#
     private static let riskyTypedPattern = #"(?:(?:javascript|vbscript|data|shortcuts|sms|tel|mailto|facetime|itms-apps|prefs|app-settings|upi)\s*:(?://)?|-----begin\s+.*private\s+key|\b0x[a-f0-9]{64}\b|\b(?:\d[ -]*?){13,19}\b)"#
     private static let confusableMap: [Character: Character] = [
         "а": "a", "е": "e", "і": "i", "о": "o", "р": "p", "с": "c", "у": "y", "х": "x", "ѕ": "s",
