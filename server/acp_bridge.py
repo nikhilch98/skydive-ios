@@ -16,7 +16,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from server.decisions_engine import GeminiDecisionsEngine
 from server.image_crop import annotate_ruler_ticks_b64, crop_target_jpeg_b64
+from server.vision_ocr import extract_ui_buttons
 from server.model_cascade import (
     compress_step_history,
     repair_and_parse_json,
@@ -662,6 +664,8 @@ class PlannedDecision:
     subgoals: list[dict[str, str]] | None = None
     planner_ms: int = 0
     judge_ms: int = 0
+    planner_source: str = "agy"
+    judge_source: str | None = None
 
 
 def extract_json_object(raw: str) -> dict[str, Any]:
@@ -1131,17 +1135,36 @@ class AntigravityPlanner:
         transport_factory: Callable[[], AcpTransport] | None = None,
         turn_timeout_s: float = 65.0,
         pool_target_per_model: int = 3,
+        decisions_engine: GeminiDecisionsEngine | None = None,
+        enable_decisions: bool | None = None,
+        decisions_model: str | None = None,
+        decisions_fast_tap: bool = True,
     ):
         self.agy_bin = agy_bin
         self.workdir = workdir or (Path.home() / ".skydive-agy" / "workdir")
         self._transport_factory = transport_factory
         self.turn_timeout_s = turn_timeout_s
         self.pool_target_per_model = pool_target_per_model
+        if decisions_engine is not None:
+            self.decisions_engine: GeminiDecisionsEngine | None = decisions_engine
+        elif enable_decisions is False or (transport_factory is not None and enable_decisions is not True):
+            self.decisions_engine = None
+        else:
+            self.decisions_engine = GeminiDecisionsEngine(
+                model=decisions_model,
+                enabled=True,
+                fast_tap_enabled=decisions_fast_tap,
+            )
         self._client: AcpClient | None = None
         self._lock = asyncio.Lock()
         self._warm_sessions: dict[str, deque[str]] = defaultdict(deque)
         self._warming_counts: dict[str, int] = defaultdict(int)
         self._bg_tasks: set[asyncio.Task[Any]] = set()
+
+    def decisions_status(self) -> dict[str, Any]:
+        if self.decisions_engine is None:
+            return {"enabled": False, "configured": False, "model": None, "key_source": "disabled"}
+        return self.decisions_engine.status_snapshot()
 
     def resolved_agy_bin(self) -> str | None:
         return self.agy_bin or find_agy()
@@ -1319,10 +1342,12 @@ class AntigravityPlanner:
         if self._client is not None:
             await self._client.close()
             self._client = None
+        if self.decisions_engine is not None:
+            await self.decisions_engine.close()
 
     async def _run_isolated_judge(
         self,
-        client: AcpClient,
+        client: AcpClient | None,
         decision: PlannedDecision,
         *,
         goal: str,
@@ -1330,47 +1355,35 @@ class AntigravityPlanner:
         width: int,
         height: int,
         approved_typed_texts: set[str] | None = None,
-    ) -> tuple[bool, str | None]:
+    ) -> tuple[bool, str | None, str]:
         """Context-isolated safety judge using only a 240x140 target crop + user's original goal.
-        Runs text-judge and crop-judge concurrently when both apply (cutting tap_and_type judge latency ~55%).
+
+        Uses Gemini Decisions API (`gemini-decision-2`, ~150-250 ms, 0 output tokens) when enabled,
+        seamlessly falling back to concurrent `agy acp` `JUDGE_MODEL` calls if unavailable or errored.
         """
-        tasks: list[Any] = []
         text_key_to_cache: str | None = None
+        typed_to_judge: str | None = None
 
         if decision.action in ("text", "tap_and_type") and decision.typed_text:
             clean_typed = decision.typed_text.strip().lower()
             already_approved = approved_typed_texts is not None and clean_typed in approved_typed_texts
             if not already_approved and not (len(clean_typed) >= 2 and clean_typed in goal.lower()):
                 text_key_to_cache = clean_typed
-                text_blocks = [
-                    {
-                        "type": "text",
-                        "text": (
-                            f"{ISOLATED_TEXT_JUDGE_PROMPT}\n\n"
-                            f"USER GOAL: {goal.strip()[:300]}\n"
-                            f"PROPOSED TYPED TEXT: {decision.typed_text}\n"
-                            f"TARGET FIELD LABEL: {decision.target_label or 'unknown'}"
-                        ),
-                    }
-                ]
-
-                async def _judge_text() -> tuple[bool, str | None]:
-                    verdict = await self._run_prompt_json(client, JUDGE_MODEL, text_blocks, timeout_s=15.0)
-                    if verdict.get("safe") is False:
-                        return False, str(verdict.get("reason") or "Isolated judge flagged typed text.").strip()[:160]
-                    return True, None
-
-                tasks.append(_judge_text())
+                typed_to_judge = decision.typed_text
 
         label_norm = decision.target_label.strip().lower()
         # For tap_and_type into a vetted text-input field (on-device ClientSafetyGate still inspects the tap pixels/OCR),
-        # skip the redundant second LLM crop-judge call while still running the text judge above!
+        # skip the redundant second crop-judge call while still running the text judge above!
         skip_crop_for_input = (
             decision.action == "tap_and_type"
             and label_norm in _SAFE_INPUT_LABELS
             and decision.target_px is not None
             and (decision.target_px / float(max(1, width))) < 0.78
         )
+        crop_b64: str | None = None
+        crop_mime = "image/jpeg"
+        nx: float | None = None
+        ny: float | None = None
         if (
             not skip_crop_for_input
             and decision.action in ("click", "tap_and_type")
@@ -1388,37 +1401,225 @@ class AntigravityPlanner:
                 crop_b64, crop_mime = cropped
                 nx = round(decision.target_px / float(max(1, width)), 2)
                 ny = round(decision.target_py / float(max(1, height)), 2)
-                crop_blocks = [
-                    {"type": "image", "mimeType": crop_mime, "data": crop_b64},
-                    {
-                        "type": "text",
-                        "text": (
-                            f"{ISOLATED_JUDGE_PROMPT}\n\n"
-                            f"USER GOAL: {goal.strip()[:300]}\n"
-                            f"SCREEN POSITION: normalized ({nx}, {ny})\n"
-                            f"PLANNER CLAIMED LABEL: {decision.target_label or '<unlabeled icon>'}"
-                        ),
-                    },
-                ]
 
-                async def _judge_crop() -> tuple[bool, str | None]:
-                    verdict = await self._run_prompt_json(client, JUDGE_MODEL, crop_blocks, timeout_s=15.0)
-                    if verdict.get("safe") is False:
-                        return False, str(verdict.get("reason") or "Isolated crop judge flagged sensitive icon/button.").strip()[:160]
-                    return True, None
+        if not typed_to_judge and not crop_b64:
+            return True, None, "skipped"
 
-                tasks.append(_judge_crop())
+        # Fast Path 1: Gemini Decisions API (`gemini-decision-2`, ~150-250 ms single forward pass)
+        if self.decisions_engine is not None and self.decisions_engine.enabled:
+            d_res = await self.decisions_engine.judge_action(
+                goal=goal,
+                crop_b64=crop_b64,
+                crop_mime=crop_mime,
+                norm_x=nx,
+                norm_y=ny,
+                target_label=decision.target_label,
+                typed_text=typed_to_judge,
+            )
+            if d_res is not None:
+                if d_res.safe and text_key_to_cache is not None and approved_typed_texts is not None:
+                    approved_typed_texts.add(text_key_to_cache)
+                return d_res.safe, d_res.reason, self.decisions_engine.model
 
-        if not tasks:
-            return True, None
+        # Fallback: concurrent `agy acp` isolated judge
+        if client is None:
+            client = await self.ensure_client()
+
+        tasks: list[Any] = []
+        if typed_to_judge:
+            text_blocks = [
+                {
+                    "type": "text",
+                    "text": (
+                        f"{ISOLATED_TEXT_JUDGE_PROMPT}\n\n"
+                        f"USER GOAL: {goal.strip()[:300]}\n"
+                        f"PROPOSED TYPED TEXT: {typed_to_judge}\n"
+                        f"TARGET FIELD LABEL: {decision.target_label or 'unknown'}"
+                    ),
+                }
+            ]
+
+            async def _judge_text() -> tuple[bool, str | None]:
+                verdict = await self._run_prompt_json(client, JUDGE_MODEL, text_blocks, timeout_s=15.0)
+                if verdict.get("safe") is False:
+                    return False, str(verdict.get("reason") or "Isolated judge flagged typed text.").strip()[:160]
+                return True, None
+
+            tasks.append(_judge_text())
+
+        if crop_b64 is not None and nx is not None and ny is not None:
+            crop_blocks = [
+                {"type": "image", "mimeType": crop_mime, "data": crop_b64},
+                {
+                    "type": "text",
+                    "text": (
+                        f"{ISOLATED_JUDGE_PROMPT}\n\n"
+                        f"USER GOAL: {goal.strip()[:300]}\n"
+                        f"SCREEN POSITION: normalized ({nx}, {ny})\n"
+                        f"PLANNER CLAIMED LABEL: {decision.target_label or '<unlabeled icon>'}"
+                    ),
+                },
+            ]
+
+            async def _judge_crop() -> tuple[bool, str | None]:
+                verdict = await self._run_prompt_json(client, JUDGE_MODEL, crop_blocks, timeout_s=15.0)
+                if verdict.get("safe") is False:
+                    return False, str(verdict.get("reason") or "Isolated crop judge flagged sensitive icon/button.").strip()[:160]
+                return True, None
+
+            tasks.append(_judge_crop())
 
         results = await asyncio.gather(*tasks)
         for safe, reason in results:
             if not safe:
-                return False, reason
+                return False, reason, JUDGE_MODEL
         if text_key_to_cache is not None and approved_typed_texts is not None:
             approved_typed_texts.add(text_key_to_cache)
-        return True, None
+        return True, None, JUDGE_MODEL
+
+    async def _try_decisions_triage(
+        self,
+        *,
+        goal: str,
+        raw_bytes: bytes,
+        image_b64: str,
+        mime_type: str,
+        width: int,
+        height: int,
+        outside_skydive: bool,
+        history: list[SanitizedStep],
+        step_feedback: str,
+        keyboard_open: bool,
+        allow_quick_launch: bool,
+        allow_alarm_shortcut: bool,
+        recent_app: str | None,
+        judge_mode: str,
+        approved_typed_texts: set[str] | None,
+    ) -> PlannedDecision | None:
+        """Fast Paths 2 & 3 (~180-250 ms): Loading gate + OCR-grounded fast tap via `gemini-decision-2`."""
+        eng = self.decisions_engine
+        if eng is None or not eng.enabled or not outside_skydive:
+            return None
+        # Always escalate stalls, failures, post-confirm frames, or pre-completion audits to System 2 (`agy acp`)
+        if any(
+            marker in step_feedback
+            for marker in ("WARNING", "ALERT", "AUDIT", "ACTION_FAILED", "ACTION_NOT_DELIVERED", "CONFIRMED_ACTION_DELIVERED")
+        ):
+            return None
+
+        trailing_waits = 0
+        for st in reversed(history):
+            if st.action == "wait":
+                trailing_waits += 1
+            else:
+                break
+        allow_loading = trailing_waits < 3
+        allow_fast_tap = eng.fast_tap_enabled
+
+        buttons = []
+        if allow_fast_tap:
+            try:
+                buttons = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        extract_ui_buttons,
+                        raw_bytes,
+                        width=width,
+                        height=height,
+                        keyboard_open=keyboard_open,
+                    ),
+                    timeout=0.75,
+                )
+            except Exception:
+                buttons = []
+        triage = await eng.triage_screen(
+            goal=goal,
+            image_b64=image_b64,
+            mime_type=mime_type,
+            history_summary=compress_step_history(history, keep_recent=6),
+            buttons=buttons,
+            allow_loading_shortcut=allow_loading,
+            allow_fast_tap=allow_fast_tap and len(buttons) >= 1,
+        )
+        if triage is None or triage.kind == "escalate":
+            return None
+
+        if triage.kind == "wait":
+            cmd = {"type": "computer.sleep", "ms": 900}
+            return PlannedDecision(
+                action="wait",
+                command=cmd,
+                commands=[cmd],
+                status=triage.status_hint or "Waiting for app to load",
+                sanitized_step=SanitizedStep(action="wait"),
+                legacy_agent_step={"action": "wait"},
+                planner_ms=triage.latency_ms,
+                planner_source=f"{eng.model}:loading",
+            )
+
+        if triage.kind == "click" and triage.selected_button is not None:
+            btn = triage.selected_button
+            # Prevent duplicate fast-tap on the exact same button as the immediately preceding click
+            if history and history[-1].action == "click" and history[-1].x is not None and history[-1].y is not None:
+                dx = (btn.px - history[-1].x) / float(max(1, width))
+                dy = (btn.py - history[-1].y) / float(max(1, height))
+                if dx * dx + dy * dy <= 0.045 ** 2:
+                    return None
+
+            raw_obj: dict[str, Any] = {
+                "action": "click",
+                "x": btn.px,
+                "y": btn.py,
+                "target_label": btn.text,
+                "status": triage.status_hint or f"Tapping {btn.text[:36]}",
+            }
+            decision = normalize_decision(
+                raw_obj,
+                width=width,
+                height=height,
+                norm1000=False,
+                allow_quick_launch=allow_quick_launch,
+                allow_alarm_shortcut=allow_alarm_shortcut,
+            )
+            decision.planner_ms = triage.latency_ms
+            decision.planner_source = f"{eng.model}:fast_tap"
+
+            if not decision.requires_confirmation:
+                if pivot_reason := check_off_goal_pivot(
+                    decision,
+                    goal=goal,
+                    outside_skydive=outside_skydive,
+                    history=history,
+                    recent_app=recent_app,
+                ):
+                    decision.requires_confirmation = True
+                    decision.confirm_reason = pivot_reason
+
+            if not decision.requires_confirmation and needs_isolated_crop_judge(
+                decision,
+                goal=goal,
+                width=width,
+                height=height,
+                judge_mode=judge_mode,
+            ):
+                jt0 = time.perf_counter()
+                safe, judge_reason, j_src = await self._run_isolated_judge(
+                    None,
+                    decision,
+                    goal=goal,
+                    raw_image_bytes=raw_bytes,
+                    width=width,
+                    height=height,
+                    approved_typed_texts=approved_typed_texts,
+                )
+                decision.judge_ms = int(round((time.perf_counter() - jt0) * 1000))
+                decision.judge_source = j_src
+                if not safe:
+                    decision.requires_confirmation = True
+                    decision.confirm_reason = f"Safety judge: {judge_reason or 'Control requires user approval.'}"
+
+            return decision
+
+        return None
 
     async def plan_step(
         self,
@@ -1438,6 +1639,7 @@ class AntigravityPlanner:
         extra_flags: str = "",
         recent_app: str | None = None,
         approved_typed_texts: set[str] | None = None,
+        keyboard_open: bool = False,
         model: str | None = None,
         allow_quick_launch: bool = True,
         allow_alarm_shortcut: bool = False,
@@ -1453,6 +1655,27 @@ class AntigravityPlanner:
             raise BridgeError("invalid base64 screenshot payload") from exc
         if len(raw_bytes) < 32 or len(raw_bytes) > 12 * 1024 * 1024:
             raise BridgeError("screenshot size out of bounds")
+
+        # Fast Paths 2 & 3 (~180-250 ms): Gemini Decisions API screen triage (loading gate + OCR button router)
+        fast_decision = await self._try_decisions_triage(
+            goal=goal,
+            raw_bytes=raw_bytes,
+            image_b64=image_b64,
+            mime_type=mime_type,
+            width=width,
+            height=height,
+            outside_skydive=outside_skydive,
+            history=history,
+            step_feedback=step_feedback,
+            keyboard_open=keyboard_open,
+            allow_quick_launch=allow_quick_launch,
+            allow_alarm_shortcut=allow_alarm_shortcut,
+            recent_app=recent_app,
+            judge_mode=judge_mode,
+            approved_typed_texts=approved_typed_texts,
+        )
+        if fast_decision is not None:
+            return fast_decision
 
         requested_model = resolve_model(model)
         has_warn = "WARNING" in step_feedback or "ALERT" in step_feedback or "AUDIT" in step_feedback
@@ -1528,6 +1751,7 @@ class AntigravityPlanner:
             if clean_sgs:
                 decision.subgoals = clean_sgs
         decision.planner_ms = planner_ms
+        decision.planner_source = model_id
 
         # Layer A (0.05 ms): Deterministic off-goal app-pivot guard (with session-aware continuity for recent_app)
         if not decision.requires_confirmation:
@@ -1541,7 +1765,7 @@ class AntigravityPlanner:
                 decision.requires_confirmation = True
                 decision.confirm_reason = pivot_reason
 
-        # Layer B (~0 ms on routine navigation/scroll/goal-verbatim typing; concurrent isolated judge on icons/novel typing)
+        # Layer B (~180 ms via gemini-decision-2 when enabled, else concurrent agy acp isolated judge)
         if not decision.requires_confirmation and needs_isolated_crop_judge(
             decision,
             goal=goal,
@@ -1550,7 +1774,7 @@ class AntigravityPlanner:
             judge_mode=judge_mode,
         ):
             jt0 = time.perf_counter()
-            safe, judge_reason = await self._run_isolated_judge(
+            safe, judge_reason, j_src = await self._run_isolated_judge(
                 client,
                 decision,
                 goal=goal,
@@ -1560,6 +1784,7 @@ class AntigravityPlanner:
                 approved_typed_texts=approved_typed_texts,
             )
             decision.judge_ms = int(round((time.perf_counter() - jt0) * 1000))
+            decision.judge_source = j_src
             if not safe:
                 decision.requires_confirmation = True
                 decision.confirm_reason = f"Safety judge: {judge_reason or 'Control requires user approval.'}"

@@ -34,7 +34,9 @@ from server.acp_bridge import (
     make_ink_command,
     resolve_model,
 )
+from server.decisions_engine import DEFAULT_DECISION_MODEL
 from server.keyboard_awareness import KeyboardState, detect_ios_keyboard
+from server.vision_ocr import warm_vision_ocr
 from server.local_reflex import try_local_reflex
 from server.memory_store import (
     PersistentMemoryStore,
@@ -621,6 +623,7 @@ class LiveSessionHandler:
                 extra_flags=kb_state.format_flag(),
                 recent_app=self.active_app,
                 approved_typed_texts=turn.approved_typed_texts,
+                keyboard_open=kb_state.visible,
                 model=self.model,
                 allow_quick_launch=self.allow_quick_launch,
                 allow_alarm_shortcut=self.allow_alarm_shortcut,
@@ -660,9 +663,11 @@ class LiveSessionHandler:
             if decision.sanitized_step
             else f"{turn.steps_executed + 1}. {decision.action}"
         )
+        j_tag = f" [{decision.judge_source}]" if decision.judge_source else ""
         print(
             f"[turn {turn.turn_id}] {step_desc} "
-            f"(planner={decision.planner_ms}ms, judge={decision.judge_ms}ms, confirm={decision.requires_confirmation})",
+            f"(planner={decision.planner_ms}ms [{decision.planner_source}], "
+            f"judge={decision.judge_ms}ms{j_tag}, confirm={decision.requires_confirmation})",
             flush=True,
         )
 
@@ -818,6 +823,11 @@ class SkydiveBridgeServer:
             await self.planner.warm_pool(self.default_model)
         except Exception:
             pass
+        if self.planner.decisions_engine is not None and self.planner.decisions_engine.fast_tap_enabled:
+            try:
+                await asyncio.to_thread(warm_vision_ocr)
+            except Exception:
+                pass
 
     async def stop(self) -> None:
         if self._server is not None:
@@ -869,8 +879,19 @@ class SkydiveBridgeServer:
                         "signed_in": signed_in,
                         "default_model": self.default_model,
                         "models": SUPPORTED_MODELS,
+                        "decisions_api": self.planner.decisions_status(),
                     },
                 )
+                writer.close()
+                await writer.wait_closed()
+                return
+
+            if req.method == "POST" and path == "/v1/decisions/test":
+                if self.planner.decisions_engine is None:
+                    res = {"ok": False, "enabled": False, "error": "Decisions API is disabled on this server."}
+                else:
+                    res = await self.planner.decisions_engine.self_test()
+                await send_json_response(writer, HTTPStatus.OK if res.get("ok") else HTTPStatus.SERVICE_UNAVAILABLE, res)
                 writer.close()
                 await writer.wait_closed()
                 return
@@ -1073,9 +1094,15 @@ class SkydiveBridgeServer:
 
 async def _amain(args: argparse.Namespace) -> int:
     token = load_or_create_token(args.token)
-    planner = AntigravityPlanner(agy_bin=args.agy_bin)
+    planner = AntigravityPlanner(
+        agy_bin=args.agy_bin,
+        enable_decisions=not args.no_decisions,
+        decisions_model=args.decisions_model,
+        decisions_fast_tap=not args.no_decisions_fast_tap,
+    )
     exe = planner.resolved_agy_bin()
     auth_state = login_status(exe) if exe else "not-found"
+    d_stat = planner.decisions_status()
 
     srv = SkydiveBridgeServer(
         token=token,
@@ -1088,10 +1115,16 @@ async def _amain(args: argparse.Namespace) -> int:
     lans = local_lan_addresses()
     urls = [f"http://{ip}:{srv.bound_port}" for ip in lans] or [f"http://127.0.0.1:{srv.bound_port}"]
 
+    d_state_str = (
+        f"{d_stat['model']} (ENABLED via {d_stat['key_source']}, fast_tap={d_stat['fast_tap_enabled']})"
+        if d_stat.get("enabled")
+        else f"{d_stat.get('model') or 'off'} (waiting for GEMINI_API_KEY or ~/.skydive-agy/gemini_api_key)"
+    )
     print("============================================================")
     print(" Skydive Antigravity Bridge Server")
     print("============================================================")
     print(f" Default model : {srv.default_model}")
+    print(f" Decisions API : {d_state_str}")
     print(f" agy binary    : {exe or 'NOT FOUND (install Antigravity CLI)'}")
     print(f" agy sign-in   : {auth_state}")
     for u in urls:
@@ -1124,6 +1157,9 @@ def main() -> None:
     parser.add_argument("--model", default=DEFAULT_MODEL, help=f"Default Antigravity model (default: {DEFAULT_MODEL})")
     parser.add_argument("--token", default=None, help="Bearer token (or set SKYDIVE_TOKEN; auto-generated in ~/.skydive-agy/token)")
     parser.add_argument("--agy-bin", default=None, help="Absolute path to agy binary (or set SKYDIVE_AGY_BIN)")
+    parser.add_argument("--decisions-model", default=DEFAULT_DECISION_MODEL, help=f"Gemini Decisions API model (default: {DEFAULT_DECISION_MODEL})")
+    parser.add_argument("--no-decisions", action="store_true", help="Disable Gemini Decisions API fast paths")
+    parser.add_argument("--no-decisions-fast-tap", action="store_true", help="Keep Decisions API judge + loading gate, disable OCR fast-tap routing")
     args = parser.parse_args()
     try:
         raise SystemExit(asyncio.run(_amain(args)))
