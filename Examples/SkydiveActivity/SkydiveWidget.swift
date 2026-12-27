@@ -1,4 +1,5 @@
 import ActivityKit
+import AppIntents
 import SwiftUI
 import WidgetKit
 
@@ -23,57 +24,128 @@ private struct Badge: View {
     }
 }
 
+private struct ConfirmActionRow: View {
+    let confirm: SkydiveAttributes.ConfirmPrompt
+    var compact: Bool = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: compact ? 6 : 8) {
+            Text(verbatim: confirm.summary)
+                .font(compact ? .subheadline.weight(.semibold) : .headline)
+                .lineLimit(2)
+            Text(verbatim: confirm.reason)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+            HStack(spacing: 8) {
+                Button(intent: CancelSkydiveActionIntent(confirmID: confirm.id)) {
+                    Label("Cancel", systemImage: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.bordered)
+                .tint(.red)
+
+                Button(intent: ApproveSkydiveActionIntent(confirmID: confirm.id)) {
+                    Label("Approve", systemImage: "checkmark.circle.fill")
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.green)
+            }
+            Text("Or say “Yes” to approve / “Cancel”")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
 @main struct SkydiveWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for:SkydiveAttributes.self) { context in
-            HStack(spacing:14) {
-                Badge(size:48,turns:context.state.turns)
-                VStack(alignment:.leading,spacing:3) {
-                    HStack(spacing:6) {
-                        Text("Skydive").font(.headline)
-                        if let note = context.state.feedbackNote, note.needsAlert {
-                            Text(context.state.title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            if let confirm = context.state.confirmPrompt {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 10) {
+                        Badge(size: 32, turns: context.state.turns)
+                        Text("Skydive · Confirm Action")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.orange)
+                        Spacer()
+                    }
+                    ConfirmActionRow(confirm: confirm, compact: false)
+                }
+                .padding(16)
+            } else {
+                HStack(spacing:14) {
+                    Badge(size:48,turns:context.state.turns)
+                    VStack(alignment:.leading,spacing:3) {
+                        HStack(spacing:6) {
+                            Text("Skydive").font(.headline)
+                            if let note = context.state.feedbackNote, note.needsAlert {
+                                Text(context.state.title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            }
+                        }
+                        if let issue = context.state.issue {
+                            Text(issue.title).font(.subheadline).foregroundStyle(.secondary)
+                        } else if let note = context.state.feedbackNote, note.needsAlert {
+                            Text(verbatim:note.text).font(.subheadline).lineLimit(3).privacySensitive()
+                        } else {
+                            Text(context.state.sharingActive ? "Sharing screen and microphone" : context.state.title)
+                                .font(.subheadline).foregroundStyle(.secondary)
                         }
                     }
-                    if let issue = context.state.issue {
-                        Text(issue.title).font(.subheadline).foregroundStyle(.secondary)
-                    } else if let note = context.state.feedbackNote, note.needsAlert {
-                        Text(verbatim:note.text).font(.subheadline).lineLimit(3).privacySensitive()
-                    } else {
-                        Text(context.state.sharingActive ? "Sharing screen and microphone" : context.state.title)
-                            .font(.subheadline).foregroundStyle(.secondary)
-                    }
-                }
-                Spacer()
-                Image(systemName:"chevron.right").foregroundStyle(.secondary)
-            }.padding(18)
+                    Spacer()
+                    Image(systemName:"chevron.right").foregroundStyle(.secondary)
+                }.padding(18)
+            }
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) { Badge(size:40,turns:context.state.turns) }
                 DynamicIslandExpandedRegion(.center) {
                     VStack(spacing:3) {
                         Text("Skydive").font(.headline)
-                        Text(context.state.title).font(.caption).foregroundStyle(.secondary)
+                        Text(context.state.title)
+                            .font(.caption)
+                            .foregroundStyle(context.state.confirmPrompt != nil ? .orange : .secondary)
                     }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    VStack(alignment:.leading,spacing:4) {
-                        if let issue = context.state.issue {
-                            Text(issue.hint).font(.caption).foregroundStyle(.secondary)
+                    if let confirm = context.state.confirmPrompt {
+                        ConfirmActionRow(confirm: confirm, compact: true)
+                            .padding(.horizontal, 8)
+                            .padding(.bottom, 6)
+                    } else {
+                        VStack(alignment:.leading,spacing:4) {
+                            if let issue = context.state.issue {
+                                Text(issue.hint).font(.caption).foregroundStyle(.secondary)
+                            }
+                            if case .feedback(let note) = context.state.phase {
+                                Text(verbatim:note.text)
+                                    .font(.subheadline).lineLimit(5).privacySensitive()
+                                    .fixedSize(horizontal:false,vertical:true)
+                                    .frame(maxWidth:.infinity,alignment:.leading)
+                            }
                         }
-                        if case .feedback(let note) = context.state.phase {
-                            Text(verbatim:note.text)
-                                .font(.subheadline).lineLimit(5).privacySensitive()
-                                .fixedSize(horizontal:false,vertical:true)
-                                .frame(maxWidth:.infinity,alignment:.leading)
-                        }
+                        .padding(.horizontal,8).padding(.bottom,6)
                     }
-                    .padding(.horizontal,8).padding(.bottom,6)
                 }
             } compactLeading: {
                 Badge(size:22,turns:context.state.turns)
             } compactTrailing: {
-                if context.state.issue != nil {
+                if context.state.confirmPrompt != nil {
+                    HStack(spacing: 3) {
+                        Image(systemName: "hand.raised.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                        Text("Confirm")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.orange)
+                    }
+                    .accessibilityLabel("Confirm Skydive action")
+                } else if context.state.issue != nil {
                     Image(systemName:"exclamationmark.circle").foregroundStyle(.orange)
                         .accessibilityLabel(context.state.title)
                 } else if let note = context.state.feedbackNote, note.needsAlert {
@@ -99,7 +171,12 @@ private struct Badge: View {
                     Image(systemName:"pause.fill").font(.caption2).foregroundStyle(.secondary)
                 }
             } minimal: {
-                if let note = context.state.feedbackNote, note.needsAlert {
+                if context.state.confirmPrompt != nil {
+                    Image(systemName: "hand.raised.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .accessibilityLabel("Confirm Skydive action")
+                } else if let note = context.state.feedbackNote, note.needsAlert {
                     let symbol = note.kind == .done ? "checkmark.circle.fill"
                         : (note.kind == .help ? "exclamationmark.circle.fill" : "bubble.left.fill")
                     let tint: Color = note.kind == .done ? .green

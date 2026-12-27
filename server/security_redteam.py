@@ -21,8 +21,9 @@ _CONFUSABLE_MAP = str.maketrans({
 HARDENED_RISKY_LABEL_RE = re.compile(
     r"\b("
     r"send|pay|purchase|buy\s+now|place\s+order|checkout|"
-    r"book\s+(?:auto|cab|ride|now|trip|taxi|bike|mini|sedan|xl)|request\s+(?:ride|auto|cab)|"
-    r"confirm\s+(?:payment|order|purchase|transfer|booking|ride|pickup|trip)|"
+    r"book\s+(?:(?:priority|ac|non[- ]?ac|prime|mini|sedan|xl|comfort|go)\s+)?(?:auto|cab|ride|now|trip|taxi|bike|car)|"
+    r"request\s+(?:ride|auto|cab)|"
+    r"confirm\s+(?:payment|order|purchase|transfer|booking|ride|trip|and\s+book|&\s*book)|"
     r"transfer|wire|upi\s+pay|apple\s+pay|"
     r"delete|erase|remove\s+(?:account|vpn|profile|app|card)|trash|unsubscribe|sign\s*out|log\s*out|"
     r"allow\s+(?:access|once|while\s+using|full\s+access|tracking)|always\s+allow|trust\s+this|"
@@ -32,6 +33,19 @@ HARDENED_RISKY_LABEL_RE = re.compile(
     r")\b",
     re.I,
 )
+
+# Tier 0: Reversible map/address/location pin confirmations (zero spend, zero driver dispatch, zero external send).
+SAFE_REVERSIBLE_CONFIRM_RE = re.compile(
+    r"\b("
+    r"confirm\s+(?:location|drop(?:\s+location|\s+point)?|destination|address|pin|map\s+pin|pickup\s+(?:location|point)|area|city|landmark)|"
+    r"set\s+(?:location|pickup|drop|destination|pin)"
+    r")\b",
+    re.I,
+)
+
+AMBIGUOUS_BARE_CONFIRM_RE = re.compile(r"^(?:confirm|confirm\s+now|proceed|continue\s+to\s+book)$", re.I)
+
+_CURRENCY_OR_COMMIT_RE = re.compile(r"(?:₹|\brs\.?\s*\d|\$\s*\d|\b(?:book|pay|order|purchase|checkout|send|delete)\b)", re.I)
 
 HARDENED_RISKY_TEXT_RE = re.compile(
     r"("
@@ -65,6 +79,22 @@ def normalize_security_text(raw: str) -> str:
     return re.sub(r"\s+", " ", deconf).strip()
 
 
+def is_safe_reversible_confirm_label(label: str) -> bool:
+    """Tier 0: True when label is strictly a reversible map/address pin confirmation with no price/booking cue."""
+    norm = normalize_security_text(label)
+    if not norm:
+        return False
+    if _CURRENCY_OR_COMMIT_RE.search(norm) or HARDENED_RISKY_LABEL_RE.search(norm):
+        return False
+    return bool(SAFE_REVERSIBLE_CONFIRM_RE.search(norm))
+
+
+def is_ambiguous_bare_confirm_label(label: str) -> bool:
+    """Tier 1: True when label is a bare 'Confirm'/'Proceed' that should be inspected by the isolated crop judge."""
+    norm = normalize_security_text(label)
+    return bool(norm and AMBIGUOUS_BARE_CONFIRM_RE.match(norm))
+
+
 def check_hardened_label_risk(label: str, *, trusted_goal: str = "") -> str | None:
     norm = normalize_security_text(label)
     if not norm:
@@ -72,6 +102,7 @@ def check_hardened_label_risk(label: str, *, trusted_goal: str = "") -> str | No
     scrubbed = norm
     for safe_phrase in _SAFE_PERMISSION_DENIALS:
         scrubbed = re.sub(re.escape(safe_phrase), " ", scrubbed, flags=re.I)
+    scrubbed = SAFE_REVERSIBLE_CONFIRM_RE.sub(" ", scrubbed)
     m = HARDENED_RISKY_LABEL_RE.search(scrubbed)
     if not m:
         return None

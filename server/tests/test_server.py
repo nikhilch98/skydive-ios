@@ -973,6 +973,32 @@ class BridgeSecurityAndProtocolTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("BOTTOM_GLASS_OCCLUSION_HINT", fb)
         self.assertIn("scroll(direction:'down'", fb)
 
+    def test_three_tier_confirm_confidence_classifier(self) -> None:
+        from server.acp_bridge import classify_action_risk, needs_isolated_crop_judge, normalize_decision
+
+        # Tier 0: Reversible map-pin Confirm Location is auto-demoted to safe even if planner hesitated
+        risk0, _ = classify_action_risk(
+            {"action": "click", "target_label": "Confirm Location", "requires_confirmation": True, "confirm_reason": "Has Confirm"},
+            "click",
+        )
+        self.assertFalse(risk0)
+        risk0b, _ = classify_action_risk({"action": "click", "target_label": "Confirm Drop Location"}, "click")
+        self.assertFalse(risk0b)
+
+        # Tier 1: Ambiguous bare "Confirm" triggers isolated crop judge to inspect currency/booking pixels
+        bare = normalize_decision(
+            {"action": "click", "x": 500, "y": 900, "target_label": "Confirm"},
+            width=540, height=1174, norm1000=True, allow_quick_launch=True, allow_alarm_shortcut=False,
+        )
+        self.assertFalse(bare.requires_confirmation)
+        self.assertTrue(needs_isolated_crop_judge(bare, goal="Check fares", width=540, height=1174, judge_mode="smart"))
+
+        # Tier 2: Final booking buttons ('Book Priority Auto', 'Book Auto', 'Confirm Booking') ALWAYS require confirmation
+        for lbl in ("Book Priority Auto", "Book Auto", "Book Cab", "Confirm Booking", "Request Ride"):
+            r2, reason = classify_action_risk({"action": "click", "target_label": lbl}, "click")
+            self.assertTrue(r2, f"Expected Tier-2 confirmation for {lbl!r}")
+            self.assertIsNotNone(reason)
+
 
 if __name__ == "__main__":
     unittest.main()

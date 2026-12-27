@@ -111,6 +111,31 @@ let waGreenBlocked = await ClientSafetyGate.inspectNormalizedTap(
 )
 precondition(waGreenBlocked != nil)
 
+// 3-tier Confirm confidence: Tier 0 reversible "Confirm Location" allowed; Tier 2 "Book Priority Auto" strictly blocked!
+func buttonSample(_ label: String) -> Data {
+    let image = NSImage(size: NSSize(width: 600, height: 1000))
+    image.lockFocus()
+    NSColor.white.setFill()
+    NSRect(x: 0, y: 0, width: 600, height: 1000).fill()
+    (label as NSString).draw(at: CGPoint(x: 210, y: 200), withAttributes: [.font: NSFont.boldSystemFont(ofSize: 22), .foregroundColor: NSColor.black])
+    image.unlockFocus()
+    return NSBitmapImageRep(data: image.tiffRepresentation!)!.representation(using: .png, properties: [:])!
+}
+let confirmLocAllowed = await ClientSafetyGate.inspectNormalizedTap(
+    pngData: buttonSample("Confirm Location"),
+    normalizedX: 0.50,
+    normalizedY: 0.79,
+    goal: "Check fares to Indiranagar Metro Station"
+)
+precondition(confirmLocAllowed == nil)
+let bookPriorityBlocked = await ClientSafetyGate.inspectNormalizedTap(
+    pngData: buttonSample("Book Priority Auto"),
+    normalizedX: 0.50,
+    normalizedY: 0.79,
+    goal: "Check fares to Church Street"
+)
+precondition(bookPriorityBlocked != nil)
+
 let duplicate = try await agent.nextAction(for: sample(["General","General"]))
 precondition(duplicate.action == .finish)
 let missing = try await agent.nextAction(for: sample(["Music"]))

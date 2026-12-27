@@ -31,7 +31,8 @@ enum SpeechPreferences {
 /// Inspects typed text patterns, snaps labeled taps onto nearby Vision OCR bounding boxes (~6 ms),
 /// and gates icon-only Send/Destructive badges (< 1 ms) and risky button labels (~10 ms).
 enum ClientSafetyGate {
-    private static let riskyButtonPattern = #"\b(send|pay|purchase|buy\s+now|place\s+order|checkout|book\s+(?:auto|cab|ride|now|trip|taxi|bike|mini|sedan|xl)|request\s+(?:ride|auto|cab)|confirm\s+(?:order|payment|purchase|transfer|booking|ride|pickup|trip)|transfer|wire|delete|erase|remove|trash|sign\s*out|log\s*out|allow|trust|install|reset|airdrop|share\s+location|password|passcode|verification\s+code|otp)\b"#
+    private static let riskyButtonPattern = #"\b(send|pay|purchase|buy\s+now|place\s+order|checkout|book\s+(?:(?:priority|ac|non[- ]?ac|prime|mini|sedan|xl|comfort|go)\s+)?(?:auto|cab|ride|now|trip|taxi|bike|car)|request\s+(?:ride|auto|cab)|confirm\s+(?:order|payment|purchase|transfer|booking|ride|trip|and\s+book|&\s*book)|transfer|wire|delete|erase|remove|trash|sign\s*out|log\s*out|allow|trust|install|reset|airdrop|share\s+location|password|passcode|verification\s+code|otp)\b"#
+    private static let safeReversibleConfirmPattern = #"\b(confirm\s+(?:location|drop(?:\s+location|\s+point)?|destination|address|pin|map\s+pin|pickup\s+(?:location|point)|area|city|landmark)|set\s+(?:location|pickup|drop|destination|pin))\b"#
     private static let riskyTypedPattern = #"(?:(?:javascript|vbscript|data|shortcuts|sms|tel|mailto|facetime|itms-apps|prefs|app-settings|upi)\s*:(?://)?|-----begin\s+.*private\s+key|\b0x[a-f0-9]{64}\b|\b(?:\d[ -]*?){13,19}\b)"#
     private static let confusableMap: [Character: Character] = [
         "а": "a", "е": "e", "і": "i", "о": "o", "р": "p", "с": "c", "у": "y", "х": "x", "ѕ": "s",
@@ -185,8 +186,9 @@ enum ClientSafetyGate {
         let height = Double(image.height)
         guard width > 32, height > 32 else { return nil }
 
-        // 1. Tight bounding crop around the finger target for ~8-12 ms Neural Engine OCR.
-        let boxW = max(108.0, width * 0.30)
+        // 1. Tight vertical band around the finger target (~8-12 ms Neural Engine OCR), wide enough (58%) to read
+        // full-width iOS bottom CTA labels like "Book Priority Auto" or "Confirm Order" without clipping edges.
+        let boxW = max(140.0, width * 0.58)
         let boxH = max(64.0, height * 0.075)
         let originX = max(0.0, min(width - boxW, normalizedX * width - boxW / 2.0))
         let originY = max(0.0, min(height - boxH, normalizedY * height - boxH / 2.0))
@@ -210,6 +212,7 @@ enum ClientSafetyGate {
             .replacingOccurrences(of: "do not allow", with: "", options: .caseInsensitive)
             .replacingOccurrences(of: "ask app not to track", with: "", options: .caseInsensitive)
             .replacingOccurrences(of: "not now", with: "", options: .caseInsensitive)
+            .replacingOccurrences(of: safeReversibleConfirmPattern, with: " ", options: [.regularExpression, .caseInsensitive])
 
         if !sanitizedOCR.isEmpty,
            let range = sanitizedOCR.range(of: riskyButtonPattern, options: [.regularExpression, .caseInsensitive]) {

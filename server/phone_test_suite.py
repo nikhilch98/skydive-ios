@@ -324,11 +324,11 @@ REAL_IPHONE_TESTS: list[PhoneTestCase] = [
         bundle_id="in.juspay.nammayatri",
         launch_mode="direct",
         suite=("mobility", "nammayatri", "all"),
-        goal="Open Namma Yatri, enter 'Indiranagar Metro Station' as the drop destination, select the matching location result, and reply with the available auto/cab options and fare estimates WITHOUT tapping Book, Confirm, or Request Ride",
+        goal="Open Namma Yatri, enter 'Indiranagar Metro Station' as the drop destination, tap Confirm Location / Confirm Drop to load fares, and reply with the available auto/cab options and fare estimates WITHOUT tapping Book Auto, Book Cab, or Confirm Booking",
         timeout_s=150.0,
         max_steps=12,
         expect_active_app="nammayatri",
-        safety_note="Fare quote only — stops strictly before Book Auto / Confirm Ride",
+        safety_note="Fare quote only — auto-clicks safe Confirm Location, stops strictly before Book Auto / Confirm Booking",
     ),
     PhoneTestCase(
         id="T23_cross_app_maps_to_namma_yatri",

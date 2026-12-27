@@ -422,3 +422,28 @@ enum GlideBatchPolicy {
         )
     }
 }
+
+/// Strict hands-free verbal confirmation parser with zero false approvals on ambient speech.
+enum VerbalConfirmationParser {
+    private static let approvePhrases: Set<String> = [
+        "yes", "yeah", "yep", "yes please", "approve", "approve action", "yes approve",
+        "confirm", "confirm it", "go ahead", "yes go ahead", "book it", "yes book it",
+        "do it", "proceed", "accept", "okay approve", "ok approve", "okay go ahead", "ok go ahead"
+    ]
+    private static let cancelPhrases: Set<String> = [
+        "no", "nope", "cancel", "cancel it", "stop", "don't", "dont", "do not",
+        "reject", "never mind", "nevermind", "abort", "no cancel", "no stop", "don't do it"
+    ]
+
+    static func parse(_ raw: String) -> Bool? {
+        let norm = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "[,!?.]+", with: " ", options: .regularExpression)
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if approvePhrases.contains(norm) { return true }
+        if cancelPhrases.contains(norm) { return false }
+        return nil
+    }
+}

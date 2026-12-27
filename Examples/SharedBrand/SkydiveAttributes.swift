@@ -1,12 +1,22 @@
 import ActivityKit
 
 struct SkydiveAttributes: ActivityAttributes {
+    struct ConfirmPrompt: Codable, Hashable, Sendable {
+        var id: String
+        var summary: String
+        var reason: String
+    }
+
     struct ContentState: Codable, Hashable {
         var phase: Phase = .ready
         var levels = [Int](repeating:0,count:5)
         var turns = 0
         var issue: ControlIssue?
-        var title: String { issue?.title ?? phase.title }
+        var confirmPrompt: ConfirmPrompt?
+        var title: String {
+            if confirmPrompt != nil { return "Confirm action" }
+            return issue?.title ?? phase.title
+        }
         var sharingActive: Bool { phase.sharingActive }
         var feedbackNote: SessionNote? {
             if case .feedback(let note) = phase { return note }

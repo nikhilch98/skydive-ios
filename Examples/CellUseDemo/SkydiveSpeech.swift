@@ -126,10 +126,15 @@ private final class SynthDelegateProxy: NSObject, AVSpeechSynthesizerDelegate, @
     private(set) var running = false
     private(set) var liveTranscript = ""
     private(set) var speaking = false
+    private(set) var lastSpeechFinishedAt: Double = -Double.infinity
     private var gateOpen = false
     private var allowBargeInDuringTTS = false
     private var tapInstalled = false
     private var utteranceGeneration: UInt64 = 0
+
+    var secondsSinceSpeechFinished: Double {
+        speaking ? 0.0 : (ProcessInfo.processInfo.systemUptime - lastSpeechFinishedAt)
+    }
 
     private static let ttsBargeInKeywords = [
         "stop", "cancel", "wait", "hold on", "pause", "actually", "instead", "never mind", "nevermind", "abort"
@@ -145,6 +150,7 @@ private final class SynthDelegateProxy: NSObject, AVSpeechSynthesizerDelegate, @
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.speaking = false
+                self.lastSpeechFinishedAt = ProcessInfo.processInfo.systemUptime
                 self.refreshRecognitionState()
             }
         }
@@ -230,6 +236,7 @@ private final class SynthDelegateProxy: NSObject, AVSpeechSynthesizerDelegate, @
         }
         if speaking {
             speaking = false
+            lastSpeechFinishedAt = ProcessInfo.processInfo.systemUptime
             refreshRecognitionState()
         }
     }
@@ -256,8 +263,16 @@ private final class SynthDelegateProxy: NSObject, AVSpeechSynthesizerDelegate, @
 
     static func adaptiveEndpointDelayMs(for transcript: String) -> Int {
         let lower = transcript.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            .trimmingCharacters(in: .punctuationCharacters)
+        let confirmationWords: Set<String> = [
+            "yes", "yeah", "yep", "no", "nope", "approve", "approve action",
+            "confirm", "book it", "do it", "proceed", "accept", "cancel", "abort"
+        ]
+        if confirmationWords.contains(lower) {
+            return 380
+        }
         let quickCommands: Set<String> = [
-            "stop", "cancel", "continue", "resume", "go ahead", "hold on", "wait",
+            "stop", "continue", "resume", "go ahead", "hold on", "wait",
             "go back", "scroll down", "scroll up", "go home"
         ]
         if quickCommands.contains(lower) {

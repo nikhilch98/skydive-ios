@@ -35,6 +35,7 @@ import Foundation
     }
 
     private static func relevanceScore(for state: SkydiveAttributes.ContentState) -> Double {
+        if state.confirmPrompt != nil { return 100 }
         if state.feedbackNote?.needsAlert == true { return 100 }
         if state.issue != nil { return 80 }
         return state.sharingActive ? 60 : 20
@@ -144,6 +145,7 @@ import Foundation
         if !phase.sharingActive {
             dispatch.clearAlertState()
             state.issue = nil
+            state.confirmPrompt = nil
             state.levels = Array(repeating: 0, count: 5)
         } else if wasAlert {
             dispatch.clearAlertState()
@@ -162,6 +164,47 @@ import Foundation
         state.issue = issue
         guard Self.isLive(current) else { return }
         publish()
+    }
+
+    /// Pop open the Dynamic Island notch with interactive Approve & Cancel buttons (via `LiveActivityIntent`).
+    @discardableResult
+    func requestConfirmation(id: String, summary: String, reason: String) -> Bool {
+        if !Self.isLive(current) {
+            ensureActive()
+        }
+        guard let current, Self.isLive(current) else { return false }
+        let prompt = SkydiveAttributes.ConfirmPrompt(id: id, summary: summary, reason: reason)
+        state.confirmPrompt = prompt
+        state.levels = [0, 0, 0, 0, 0]
+        state.turns += 1
+        pending?.cancel()
+        pending = nil
+        let snapshot = state
+        let alert = AlertConfiguration(
+            title: "Confirm Skydive Action",
+            body: "\(summary) — Say 'Yes' or tap Approve",
+            sound: .default
+        )
+        Task(priority: .userInitiated) {
+            await current.update(
+                ActivityContent(state: snapshot, staleDate: nil, relevanceScore: 100),
+                alertConfiguration: alert
+            )
+        }
+        return true
+    }
+
+    func clearConfirmation() {
+        guard state.confirmPrompt != nil else { return }
+        state.confirmPrompt = nil
+        guard let current, Self.isLive(current) else { return }
+        let snapshot = state
+        Task(priority: .userInitiated) {
+            await current.update(
+                ActivityContent(state: snapshot, staleDate: nil, relevanceScore: Self.relevanceScore(for: snapshot)),
+                alertConfiguration: nil
+            )
+        }
     }
 
     // Preempt any in-flight waveform/progress update so the reply alert hits

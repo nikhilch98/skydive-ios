@@ -284,11 +284,12 @@ private final class ConfirmationNotificationProxy: NSObject, UNUserNotificationC
     }
 
     func refreshSpeechGate() {
-        // Keep voice listening open even while turnBusy in Always-On mode (and when Push-to-Talk is pressed)
-        // so the user can interrupt ("Stop!") or steer ("Actually pick Biryani Zone instead") mid-task in real time!
-        let allowVoice = streaming && pendingConfirmation == nil &&
-            (!pushToTalkMode || pushToTalkListening)
-        let allowBargeIn = streaming && pendingConfirmation == nil && !pushToTalkMode
+        // Keep voice listening open even while turnBusy in Always-On mode (for live interrupt/steer),
+        // AND keep speech open during pendingConfirmation (with TTS barge-in OFF so Skydive's own prompt
+        // finishes before listening!) so the user can approve/cancel hands-free ("Yes" / "Book it" / "Cancel")!
+        let confirming = pendingConfirmation != nil
+        let allowVoice = streaming && (confirming || !pushToTalkMode || pushToTalkListening)
+        let allowBargeIn = streaming && !confirming && !pushToTalkMode
         speech.setListeningGate(allowVoice, allowTTSBargeIn: allowBargeIn)
     }
 
@@ -337,7 +338,22 @@ private final class ConfirmationNotificationProxy: NSObject, UNUserNotificationC
 
     private func handleUserUtteranceOrGoal(_ raw: String) async {
         let goal = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard streaming, !goal.isEmpty, pendingConfirmation == nil else { return }
+        guard streaming, !goal.isEmpty else { return }
+
+        // Hands-free verbal confirmation when a Tier-2 high-stakes confirmation prompt is open.
+        if pendingConfirmation != nil {
+            // Strict 350 ms post-TTS echo-tail guard so Skydive's spoken confirmation prompt can never self-approve!
+            guard !speech.speaking && speech.secondsSinceSpeechFinished >= 0.35 else { return }
+            if let decision = VerbalConfirmationParser.parse(goal) {
+                if decision {
+                    approveConfirmation()
+                } else {
+                    denyConfirmation()
+                }
+            }
+            return
+        }
+
         let now = ProcessInfo.processInfo.systemUptime
         if goal.caseInsensitiveCompare(lastSubmittedUtterance.text) == .orderedSame && (now - lastSubmittedUtterance.at) < 1.2 {
             return
@@ -426,6 +442,7 @@ private final class ConfirmationNotificationProxy: NSObject, UNUserNotificationC
     func approveConfirmation() {
         guard let pending = pendingConfirmation else { return }
         pendingConfirmation = nil
+        activity.clearConfirmation()
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["skydive-confirm-active"])
         if issue == .confirmation { issue = nil }
         let cont = localConfirmContinuation
@@ -452,6 +469,7 @@ private final class ConfirmationNotificationProxy: NSObject, UNUserNotificationC
     func denyConfirmation() {
         guard let pending = pendingConfirmation else { return }
         pendingConfirmation = nil
+        activity.clearConfirmation()
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["skydive-confirm-active"])
         if issue == .confirmation { issue = nil }
         if pending.isLocalIntercept {
@@ -476,9 +494,12 @@ private final class ConfirmationNotificationProxy: NSObject, UNUserNotificationC
         pendingConfirmation = prompt
         issue = .confirmation
         refreshSpeechGate()
+        // Pop open interactive Dynamic Island notch Approve/Cancel buttons + fallback notification banner + verbal prompt
+        _ = activity.requestConfirmation(id: id, summary: summary, reason: reason)
         if leftApp {
             deliverConfirmationBanner(summary: summary, reason: reason)
         }
+        speech.speak("Confirm: \(summary). Say yes to approve, or cancel.")
         if let alertNote = SessionNote(.help, "Confirm: \(summary)") {
             display(alertNote, arrival: ProcessInfo.processInfo.systemUptime, speakAloud: false)
         }
@@ -697,6 +718,15 @@ private final class ConfirmationNotificationProxy: NSObject, UNUserNotificationC
                 } else {
                     self.denyConfirmation()
                 }
+            }
+        }
+        SkydiveConfirmationCenter.shared.onDecision = { [weak self] confirmID, approved in
+            guard let self, self.generation == id, let pending = self.pendingConfirmation else { return }
+            guard confirmID.isEmpty || pending.id == confirmID else { return }
+            if approved {
+                self.approveConfirmation()
+            } else {
+                self.denyConfirmation()
             }
         }
 
@@ -1054,6 +1084,16 @@ private final class ConfirmationNotificationProxy: NSObject, UNUserNotificationC
         switch event["type"] as? String {
         case "computer.turn.completed":
             turnBusy = false
+            if pendingConfirmation != nil {
+                pendingConfirmation = nil
+                activity.clearConfirmation()
+                UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["skydive-confirm-active"])
+                if issue == .confirmation { issue = nil }
+                if let cont = localConfirmContinuation {
+                    localConfirmContinuation = nil
+                    cont.resume(returning: false)
+                }
+            }
             refreshSpeechGate()
             if note == nil || note?.kind == .progress {
                 display(nil)
@@ -1072,11 +1112,14 @@ private final class ConfirmationNotificationProxy: NSObject, UNUserNotificationC
             )
             issue = .confirmation
             refreshSpeechGate()
+            // Pop open interactive Dynamic Island notch Approve/Cancel buttons + fallback notification banner + verbal prompt
+            _ = activity.requestConfirmation(id: confirmID, summary: summary, reason: reason)
             if leftApp {
                 deliverConfirmationBanner(summary: summary, reason: reason)
             }
+            speech.speak("Confirm: \(summary). Say yes to approve, or cancel.")
             if let alertNote = SessionNote(.help, "Confirm: \(summary)") {
-                display(alertNote, arrival: arrival, speakAloud: true)
+                display(alertNote, arrival: arrival, speakAloud: false)
             }
             return
         case "error":

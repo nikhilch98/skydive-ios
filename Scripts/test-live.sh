@@ -382,7 +382,15 @@ precondition(abortSummary.failedCommandIDs == ["txt_1", "txt_2", "txt_3", "txt_4
 precondition(abortSummary.lastAckCommandID == "txt_7" && abortSummary.failureReason != nil)
 precondition(GlideBatchPolicy.subStepDelayMilliseconds(kind: "computer.text", previousKind: "computer.text") == 30)
 precondition(GlideBatchPolicy.shouldSkipIntermediateSettle(kind: "computer.scroll", nextKind: "computer.scroll"))
+precondition(VerbalConfirmationParser.parse("Yes") == true)
+precondition(VerbalConfirmationParser.parse("Book it!") == true)
+precondition(VerbalConfirmationParser.parse("Approve action") == true)
+precondition(VerbalConfirmationParser.parse("No, cancel") == false)
+precondition(VerbalConfirmationParser.parse("Cancel") == false)
+precondition(VerbalConfirmationParser.parse("No") == false)
+precondition(VerbalConfirmationParser.parse("let me check the fare first") == nil)
 print("DeviceHub 3.5s frame-stall 240-char typing and mid-batch abort invariants passed")
+print("Verbal confirmation parser invariants passed")
 SWIFT
 swiftc -swift-version 6 -I "$tmp" -L "$tmp" -lCellUse -Xlinker -rpath -Xlinker "$tmp" Examples/SharedBrand/SessionNote.swift Examples/CellUseDemo/{GlideAccount,AccountUsage,GlideCommands,ClientSafetyGate,ReplyPipeline}.swift "$tmp/main.swift" -o "$tmp/check"
 "$tmp/check" "$tmp/reply-store"
