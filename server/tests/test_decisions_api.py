@@ -43,6 +43,12 @@ class _FakeAsyncDecisions:
             input=gutils.get_pydantic_model(kwargs["input"], dtypes.Input),
             questions=gutils.get_pydantic_model(kwargs["questions"], Dict[str, dtypes.Question]),
         )
+        # Strict schema check: reject unknown extra fields on NoulCriteria (e.g. 'true'/'false' instead of 'true_description'/'false_description')
+        for qid, q in req.questions.items():
+            if getattr(q, "type", None) == "noul" and getattr(q, "criteria", None) is not None:
+                extras = getattr(q.criteria, "model_extra", None) or {}
+                if extras:
+                    raise AssertionError(f"Unknown NoulCriteria fields on {qid}: {list(extras.keys())}")
         gutils.serialize_request_body(req, False, False, "json", dtypes.CreateDecisionRequest)
 
         res = self._handler(kwargs)
