@@ -1441,9 +1441,11 @@ private final class ConfirmationNotificationProxy: NSObject, UNUserNotificationC
                         )
                         checking = false
                         if let tapRisk {
+                            let labelText = (body["target_label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                            let tapSummary = labelText.isEmpty ? "Tap sensitive control" : "Tap “\(labelText)”"
                             let approved = await requestLocalConfirmation(
                                 id: id,
-                                summary: "Tap at (\(Int((nx * Double(cursor.width)).rounded())), \(Int((ny * Double(cursor.height)).rounded())))",
+                                summary: tapSummary,
                                 reason: tapRisk
                             )
                             if !approved {
@@ -1511,11 +1513,12 @@ private final class ConfirmationNotificationProxy: NSObject, UNUserNotificationC
                     executedInCurrentBatch = true
                     lastAction = Date()
                     // Always require a fresh screenshot captured AFTER typing/tapping/swiping finishes!
+                    // 420 ms tap settle prevents mid-transition duplicate taps on React Native / Flutter apps (Namma Yatri, Swiggy, Uber).
                     let settlePad: TimeInterval = switch action {
                     case .typeText: 0.25
-                    case .tap: 0.25
-                    case .swipe: (kind == "computer.hotkey") ? 0.42 : 0.32
-                    default: 0.25
+                    case .tap: 0.42
+                    case .swipe: (kind == "computer.hotkey") ? 0.45 : 0.35
+                    default: 0.28
                     }
                     snapshotCutoff = lastAction.addingTimeInterval(settlePad)
                 }

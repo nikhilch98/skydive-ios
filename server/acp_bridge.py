@@ -144,7 +144,8 @@ RULES:
 - Use USER_MEMORIES and RECENT_SESSION_TURNS when answering follow-ups or applying remembered user preferences.
 - PREFER {"action":"open_app","app":"..."} to launch or switch between supported apps in 1 step instead of pressing Home + Spotlight!
 - PREFER {"action":"tap_and_type",...} whenever entering text into an unfocused input field so focus + typing happen in 1 step!
-- iOS 27 LIQUID GLASS & CHAT APP IDIOMS:
+- iOS 27 LIQUID GLASS, RIDE-HAILING & CHAT APP IDIOMS:
+  - Ride-hailing (Namma Yatri, Uber, Ola, Rapido): When USER GOAL specifies a vehicle tier (e.g. "Priority Auto", "AC Mini", "Uber Premier", "Bike"), ALWAYS tap the exact requested tier row in the vehicle list FIRST and verify the bottom button text matches that tier (e.g. "Book Priority Auto") BEFORE tapping the bottom booking button! Never tap the default pre-selected standard "Book Auto" / "Book Any" button if the user asked for a specific tier.
   - WhatsApp / iMessage / Slack drafting: bottom message pill sits around x=200..650, y=895..925 (shifts up to y~540..610 when keyboard_visible=true). Always use "submit":false and NEVER tap the right-edge Send icon (x>820) when the user asks to draft or says "don't send"/"without sending".
   - Follow-up drafts: if USER GOAL asks to draft a message in a group/chat right after reading/summarizing it in RECENT_SESSION_TURNS or WORKING_SCRATCHPAD, compose a concise, polite message from those facts immediately instead of asking what to write (unless zero context exists).
   - Reading older chat messages: use {"action":"scroll","direction":"up","amount":"large","repeats":2} (or 3 for multi-month scans) rather than raw drags, so you never pull down iOS Notification Center or trigger Home Bar switching.
@@ -956,7 +957,7 @@ def normalize_decision(
         px = scale_coord(raw_obj.get("x"), width, norm1000=norm1000)
         py = scale_coord(raw_obj.get("y"), height, norm1000=norm1000)
         py = max(int(height * 0.06), min(int(height * 0.94), py))
-        desc = f"Tap '{target_label}' at ({px}, {py})" if target_label else f"Tap at ({px}, {py})"
+        desc = f"Tap “{target_label}”" if target_label else f"Tap button at ({px}, {py})"
         click_cmd = {
             "type": "computer.click",
             "button": "left",
